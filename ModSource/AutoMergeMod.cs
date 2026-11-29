@@ -1,0 +1,498 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Reflection;
+using MelonLoader;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using Il2CppBalancy.Models;
+using Il2CppPussyIsland.Core.ServerData;
+using Il2CppPussyIsland.Items;
+using Il2CppPussyIsland.Screens.MergeBoard;
+using Il2CppPussyIsland.Services;
+
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.5.0", "Custom")]
+[assembly: MelonGame("Bulkagames", "PussyIsland")]
+
+namespace AutoMergePlugin
+{
+    public class AutoMergeMod : MelonMod
+    {
+        private const int CrystalSafeThreshold = 150;
+        private const float QuestRefreshInterval = 3f;
+        private const float BubbleAttemptInterval = 0.7f;
+
+        private bool autoMergeEnabled = false;
+        private bool autoCollectEnabled = false;
+        private bool autoBubbleEnabled = true;
+        private bool questProtectionEnabled = true;
+
+        private bool overlayVisible = false;
+        private Rect overlayRect = new Rect(16f, 16f, 300f, 210f);
+        private bool draggingOverlay = false;
+        private Vector2 dragOffset = Vector2.zero;
+
+        private float nextActionTime = 0f;
+        private float nextBubbleTime = 0f;
+        private float nextQuestRefreshTime = 0f;
+
+        private BoardManager cachedBoard = null;
+        private QuestsService cachedQuests = null;
+
+        private readonly Dictionary<string, int> questNeedCounts = new Dictionary<string, int>();
+        private readonly HashSet<string> questProtectedIds = new HashSet<string>();
+
+        private static readonly PropertyInfo MoveTweenProp =
+            typeof(GridItemView).GetProperty("moveTween", BindingFlags.Instance | BindingFlags.Public);
+
+        public override void OnUpdate()
+        {
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.f8Key.wasPressedThisFrame)
+                overlayVisible = !overlayVisible;
+
+            Mouse mouse = Mouse.current;
+            if (mouse != null && (mouse.leftButton.isPressed || mouse.leftButton.wasReleasedThisFrame))
+            {
+                nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.6f);
+                return;
+            }
+
+            if ((!autoMergeEnabled && !autoCollectEnabled && !autoBubbleEnabled) || Time.unscaledTime < nextActionTime)
+                return;
+
+            nextActionTime = Time.unscaledTime + 0.45f;
+
+            if (!EnsureBoard())
+                return;
+
+            if (autoBubbleEnabled && TryUnlockOneBubble())
+                return;
+
+            if (autoMergeEnabled && TryMergeOnePair())
+                return;
+
+            if (autoCollectEnabled)
+                TryCollectOneResource();
+        }
+
+        public override void OnGUI()
+        {
+            if (!overlayVisible)
+                return;
+
+            Event current = Event.current;
+            if (current != null)
+            {
+                Vector2 mousePosition = Mouse.current != null ? Mouse.current.position.ReadValue() : Vector2.zero;
+                Vector2 guiPosition = new Vector2(mousePosition.x, Screen.height - mousePosition.y);
+                Rect titleRect = new Rect(overlayRect.x, overlayRect.y, overlayRect.width, 22f);
+
+                if (current.type == UnityEngine.EventType.MouseDown && titleRect.Contains(guiPosition))
+                {
+                    draggingOverlay = true;
+                    dragOffset = guiPosition - new Vector2(overlayRect.x, overlayRect.y);
+                    current.Use();
+                }
+                else if (current.type == UnityEngine.EventType.MouseDrag && draggingOverlay)
+                {
+                    overlayRect.x = guiPosition.x - dragOffset.x;
+                    overlayRect.y = guiPosition.y - dragOffset.y;
+                    current.Use();
+                }
+                else if (current.type == UnityEngine.EventType.MouseUp)
+                {
+                    draggingOverlay = false;
+                }
+
+                if (overlayRect.Contains(guiPosition) &&
+                    (current.type == UnityEngine.EventType.MouseDown || current.type == UnityEngine.EventType.MouseUp || current.type == UnityEngine.EventType.MouseDrag))
+                {
+                    nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
+                }
+            }
+
+            GUILayout.BeginArea(overlayRect, GUI.skin.box);
+            DrawOverlay();
+            GUILayout.EndArea();
+        }
+
+        private void DrawOverlay()
+        {
+            GUILayout.Space(4f);
+            GUILayout.Label("Pussy Island AutoMerge 1.5.0");
+
+            if (GUILayout.Button("Auto-Merge: " + (autoMergeEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
+                autoMergeEnabled = !autoMergeEnabled;
+
+            if (GUILayout.Button("Auto-Collect: " + (autoCollectEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
+                autoCollectEnabled = !autoCollectEnabled;
+
+            if (GUILayout.Button("Auto-Bubble: " + (autoBubbleEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
+                autoBubbleEnabled = !autoBubbleEnabled;
+
+            if (GUILayout.Button("Quest protection: " + (questProtectionEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
+                questProtectionEnabled = !questProtectionEnabled;
+
+            GUILayout.Space(4f);
+            GUILayout.Label("Bubble reserve: " + CrystalSafeThreshold + " crystals");
+            GUILayout.Label("F8 - show/hide overlay");
+        }
+
+        private bool EnsureBoard()
+        {
+            if (cachedBoard != null && cachedBoard.isActiveAndEnabled)
+                return true;
+
+            BoardManager[] boards = UnityEngine.Object.FindObjectsOfType<BoardManager>();
+            if (boards == null || boards.Length == 0) return false;
+
+            foreach (BoardManager b in boards)
+            {
+                if (b != null && b.isActiveAndEnabled)
+                {
+                    cachedBoard = b;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsMoveTweenActive(GridItemView view)
+        {
+            if (view == null || MoveTweenProp == null) return false;
+            try
+            {
+                object tweenObj = MoveTweenProp.GetValue(view, null);
+                if (tweenObj == null) return false;
+
+                PropertyInfo activeProp = tweenObj.GetType().GetProperty("active", BindingFlags.Instance | BindingFlags.Public);
+                if (activeProp != null && activeProp.PropertyType == typeof(bool))
+                    return (bool)activeProp.GetValue(tweenObj, null);
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private static bool IsBubbleItem(Item item)
+        {
+            return item != null && item.Wrapper == ItemWrapperType.Bubble;
+        }
+
+        private string GetInvalidReason(GridItemView view)
+        {
+            if (view == null) return "view==null";
+            if (!view.isActiveAndEnabled) return "!isActiveAndEnabled";
+            if (!view.gameObject.activeInHierarchy) return "!activeInHierarchy";
+            if (view.isReleaseProcess) return "isReleaseProcess";
+            if (view.isDragging) return "isDragging";
+            if (IsMoveTweenActive(view)) return "moveTween.active";
+            if (view.Slot == null) return "Slot==null";
+            if (view.Slot.ItemView != view) return "Slot.ItemView!=view";
+            if (view.Item == null) return "Item==null";
+            if (view.Item.IsWrappedBoxOrWeb) return "IsWrappedBoxOrWeb";
+            return null;
+        }
+
+        private bool IsValidBoardItem(GridItemView view)
+        {
+            return GetInvalidReason(view) == null;
+        }
+
+        private bool TryUnlockOneBubble()
+        {
+            if (Time.unscaledTime < nextBubbleTime)
+                return false;
+            nextBubbleTime = Time.unscaledTime + BubbleAttemptInterval;
+
+            try
+            {
+                var player = cachedBoard.player;
+                if (player == null)
+                    return false;
+
+                var slots = cachedBoard.slots;
+                if (slots == null)
+                    return false;
+
+                foreach (var slot in slots)
+                {
+                    if (slot == null) continue;
+
+                    GridItemView view = slot.ItemView;
+                    if (view == null) continue;
+
+                    Item item = view.Item;
+                    if (item == null || !IsBubbleItem(item)) continue;
+                    if (!view.isActiveAndEnabled || !view.gameObject.activeInHierarchy) continue;
+                    if (view.isDragging || view.isReleaseProcess || IsMoveTweenActive(view)) continue;
+
+                    ItemPrice price = item.UnlockBubblePrice;
+                    if (price.Type != ResourceType.Crystal)
+                        continue;
+
+                    int amount = price.Amount;
+                    if (amount < 0) continue;
+
+                    int balance = player.GetResourceCount(ResourceType.Crystal);
+                    if (balance - amount < CrystalSafeThreshold)
+                        continue;
+
+                    if (cachedBoard.TryUnlockWrapper(view))
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[AutoMerge] Bubble unlock error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            return false;
+        }
+
+        private bool TryMergeOnePair()
+        {
+            try
+            {
+                if (TryMergeInMergeableGroups())
+                    return true;
+                return TryMergeFromSlots();
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[AutoMerge] Merge error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            return false;
+        }
+
+        private bool TryMergeInMergeableGroups()
+        {
+            var mergeableDict = cachedBoard.mergeableItems;
+            if (mergeableDict == null || mergeableDict.Count == 0)
+                return false;
+
+            RefreshQuestProtection();
+
+            foreach (var entry in mergeableDict)
+            {
+                var itemsList = entry.Value;
+                if (itemsList == null) continue;
+
+                List<GridItemView> candidates = new List<GridItemView>();
+                foreach (var candidate in itemsList)
+                {
+                    if (candidate == null) continue;
+                    if (GetInvalidReason(candidate) != null) continue;
+                    if (IsBubbleItem(candidate.Item)) continue;
+                    candidates.Add(candidate);
+                }
+
+                if (candidates.Count < 2) continue;
+
+                string itemId = candidates[0].Item.Id;
+                int need = GetQuestNeed(itemId, candidates);
+                if (candidates.Count - 2 < need) continue;
+
+                GridItemView item1;
+                GridItemView item2;
+                if (!SelectPair(candidates, out item1, out item2))
+                    continue;
+
+                if (item1.Slot == null || item2.Slot == null || item1.Slot == item2.Slot)
+                    continue;
+
+                cachedBoard.HandleMove(item1, item2.Slot);
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool TryMergeFromSlots()
+        {
+            var slots = cachedBoard.slots;
+            if (slots == null) return false;
+
+            RefreshQuestProtection();
+
+            Dictionary<string, List<GridItemView>> groups = new Dictionary<string, List<GridItemView>>();
+            foreach (var slot in slots)
+            {
+                if (slot == null) continue;
+
+                GridItemView view = slot.ItemView;
+                if (view == null) continue;
+                if (GetInvalidReason(view) != null) continue;
+                if (IsBubbleItem(view.Item)) continue;
+                if (!view.Item.CanMerge) continue;
+
+                string key = view.Item.Id + "|" + view.Item.Level;
+                List<GridItemView> list;
+                if (!groups.TryGetValue(key, out list))
+                {
+                    list = new List<GridItemView>();
+                    groups[key] = list;
+                }
+                list.Add(view);
+            }
+
+            foreach (var pair in groups)
+            {
+                List<GridItemView> candidates = pair.Value;
+                if (candidates.Count < 2) continue;
+
+                string itemId = candidates[0].Item.Id;
+                int need = GetQuestNeed(itemId, candidates);
+                if (candidates.Count - 2 < need) continue;
+
+                GridItemView item1;
+                GridItemView item2;
+                if (!SelectPair(candidates, out item1, out item2)) continue;
+                if (item1.Slot == null || item2.Slot == null || item1.Slot == item2.Slot) continue;
+
+                cachedBoard.HandleMove(item1, item2.Slot);
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool SelectPair(List<GridItemView> candidates, out GridItemView first, out GridItemView second)
+        {
+            first = null;
+            second = null;
+
+            if (questProtectionEnabled)
+            {
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    for (int j = i + 1; j < candidates.Count; j++)
+                    {
+                        if (IsQuestProtected(candidates[i]) || IsQuestProtected(candidates[j]))
+                            continue;
+                        first = candidates[i];
+                        second = candidates[j];
+                        return true;
+                    }
+                }
+            }
+
+            if (candidates.Count >= 2)
+            {
+                first = candidates[0];
+                second = candidates[1];
+                return true;
+            }
+            return false;
+        }
+
+        private int GetQuestNeed(string itemId, List<GridItemView> candidates)
+        {
+            if (!questProtectionEnabled)
+                return 0;
+
+            int need = 0;
+            if (!string.IsNullOrEmpty(itemId))
+            {
+                int questNeed;
+                if (questNeedCounts.TryGetValue(itemId, out questNeed))
+                    need = questNeed;
+            }
+
+            if (need == 0 && candidates != null && candidates.Exists(IsQuestProtected))
+                need = 1;
+
+            return need;
+        }
+
+        private bool IsQuestProtected(GridItemView view)
+        {
+            if (!questProtectionEnabled) return false;
+            if (view == null || view.Item == null) return false;
+            if (view.canBeUsedByQuests) return true;
+
+            string id = view.Item.Id;
+            return !string.IsNullOrEmpty(id) && questProtectedIds.Contains(id);
+        }
+
+        private void RefreshQuestProtection()
+        {
+            if (!questProtectionEnabled)
+                return;
+
+            if (Time.unscaledTime < nextQuestRefreshTime)
+                return;
+            nextQuestRefreshTime = Time.unscaledTime + QuestRefreshInterval;
+
+            questNeedCounts.Clear();
+            questProtectedIds.Clear();
+
+            try
+            {
+                if (cachedQuests == null || !cachedQuests.isActiveAndEnabled)
+                    cachedQuests = UnityEngine.Object.FindObjectOfType<QuestsService>();
+                if (cachedQuests == null) return;
+
+                var active = cachedQuests.quests;
+                if (active == null) return;
+
+                var questEnumerator = active.GetEnumerator();
+                while (questEnumerator.MoveNext())
+                {
+                    var quest = questEnumerator.Current;
+                    if (quest == null) continue;
+
+                    var reqs = quest.RequirementData;
+                    if (reqs == null) continue;
+
+                    for (int i = 0; i < reqs.Length; i++)
+                    {
+                        var req = reqs[i];
+                        if (req == null || req.IsCompleted) continue;
+
+                        string id = req.Id;
+                        if (string.IsNullOrEmpty(id)) continue;
+
+                        int need = req.TargetCount > 0 ? req.TargetCount : 1;
+                        int previous;
+                        if (questNeedCounts.TryGetValue(id, out previous) && previous > need)
+                            need = previous;
+
+                        questNeedCounts[id] = need;
+                        questProtectedIds.Add(id);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[AutoMerge] Quest scan error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private void TryCollectOneResource()
+        {
+            try
+            {
+                var items = cachedBoard.availableItems;
+                if (items == null || items.Count == 0) return;
+
+                foreach (GridItemView view in items)
+                {
+                    if (!IsValidBoardItem(view)) continue;
+                    if (IsBubbleItem(view.Item)) continue;
+
+                    Item item = view.Item;
+                    if (item.IsMaxLevel && item.ItemType.ToString().IndexOf("Resource", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        cachedBoard.CollectResource(view);
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[AutoMerge] Collect error: " + ex.Message);
+            }
+        }
+    }
+}

@@ -1,0 +1,12 @@
+﻿# Build output
+ModSource/bin/
+ModSource/obj/
+
+# Personal / game data
+Saves/
+Mods/
+Decompiled/
+*.lnk
+
+# Local IDE
+.vs/
