@@ -10,3 +10,6 @@ Decompiled/
 
 # Local IDE
 .vs/
+
+# Release DLL is published on GitHub Releases
+Releases/

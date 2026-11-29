@@ -1,9 +1,11 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
-    <GameDir>D:\Programs\steam\steamapps\common\Pussy Island</GameDir>
+    <!-- Path to the game. Override with: dotnet build -p:GameDir="D:\path\to\game" -->
+    <GameDir Condition="'$(GameDir)' == '' AND Exists('D:\Programs\steam\steamapps\common\Pussy Island\MelonLoader\net6\MelonLoader.dll')">D:\Programs\steam\steamapps\common\Pussy Island</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Pussy Island</GameDir>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="$(GameDir)\MelonLoader\net6\MelonLoader.dll" />
@@ -16,5 +18,3 @@
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.IMGUIModule.dll" />
   </ItemGroup>
 </Project>
-
-

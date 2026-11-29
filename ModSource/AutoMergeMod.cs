@@ -27,13 +27,14 @@ namespace AutoMergePlugin
         private bool questProtectionEnabled = true;
 
         private bool overlayVisible = false;
-        private Rect overlayRect = new Rect(16f, 16f, 300f, 210f);
+        private Rect overlayRect = new Rect(16f, 16f, 300f, 225f);
         private bool draggingOverlay = false;
         private Vector2 dragOffset = Vector2.zero;
 
         private float nextActionTime = 0f;
         private float nextBubbleTime = 0f;
         private float nextQuestRefreshTime = 0f;
+        private float nextGuiErrorLogTime = 0f;
 
         private BoardManager cachedBoard = null;
         private QuestsService cachedQuests = null;
@@ -77,65 +78,85 @@ namespace AutoMergePlugin
 
         public override void OnGUI()
         {
-            if (!overlayVisible)
-                return;
-
-            Event current = Event.current;
-            if (current != null)
+            try
             {
-                Vector2 mousePosition = Mouse.current != null ? Mouse.current.position.ReadValue() : Vector2.zero;
-                Vector2 guiPosition = new Vector2(mousePosition.x, Screen.height - mousePosition.y);
+                if (!overlayVisible)
+                    return;
+
+                Mouse mouse = Mouse.current;
+                bool hasMouse = mouse != null;
+                Vector2 guiMouse = Vector2.zero;
+
+                if (hasMouse)
+                {
+                    Vector2 pointer = mouse.position.ReadValue();
+                    guiMouse = new Vector2(pointer.x, Screen.height - pointer.y);
+                }
+
+                bool pressed = hasMouse && mouse.leftButton.wasPressedThisFrame;
+                bool held = hasMouse && mouse.leftButton.isPressed;
+                bool released = hasMouse && mouse.leftButton.wasReleasedThisFrame;
+
                 Rect titleRect = new Rect(overlayRect.x, overlayRect.y, overlayRect.width, 22f);
 
-                if (current.type == UnityEngine.EventType.MouseDown && titleRect.Contains(guiPosition))
+                if (pressed && titleRect.Contains(guiMouse))
                 {
                     draggingOverlay = true;
-                    dragOffset = guiPosition - new Vector2(overlayRect.x, overlayRect.y);
-                    current.Use();
+                    dragOffset = guiMouse - new Vector2(overlayRect.x, overlayRect.y);
                 }
-                else if (current.type == UnityEngine.EventType.MouseDrag && draggingOverlay)
+                else if (draggingOverlay && held)
                 {
-                    overlayRect.x = guiPosition.x - dragOffset.x;
-                    overlayRect.y = guiPosition.y - dragOffset.y;
-                    current.Use();
+                    overlayRect.x = guiMouse.x - dragOffset.x;
+                    overlayRect.y = guiMouse.y - dragOffset.y;
                 }
-                else if (current.type == UnityEngine.EventType.MouseUp)
-                {
+
+                if (released || !held)
                     draggingOverlay = false;
-                }
 
-                if (overlayRect.Contains(guiPosition) &&
-                    (current.type == UnityEngine.EventType.MouseDown || current.type == UnityEngine.EventType.MouseUp || current.type == UnityEngine.EventType.MouseDrag))
-                {
+                if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
-                }
-            }
 
-            GUILayout.BeginArea(overlayRect, GUI.skin.box);
-            DrawOverlay();
-            GUILayout.EndArea();
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.5.0");
+
+                float x = overlayRect.x + 8f;
+                float width = overlayRect.width - 16f;
+                float y = overlayRect.y + 26f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Merge: " + (autoMergeEnabled ? "ON" : "OFF")))
+                    autoMergeEnabled = !autoMergeEnabled;
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Collect: " + (autoCollectEnabled ? "ON" : "OFF")))
+                    autoCollectEnabled = !autoCollectEnabled;
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Bubble: " + (autoBubbleEnabled ? "ON" : "OFF")))
+                    autoBubbleEnabled = !autoBubbleEnabled;
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Quest protection: " + (questProtectionEnabled ? "ON" : "OFF")))
+                    questProtectionEnabled = !questProtectionEnabled;
+                y += 30f;
+
+                GUI.Label(new Rect(x, y, width, 20f), "Bubble reserve: " + CrystalSafeThreshold + " crystals");
+                y += 20f;
+
+                GUI.Label(new Rect(x, y, width, 20f), "F8 - show/hide overlay");
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
         }
 
-        private void DrawOverlay()
+        private void LogGuiErrorThrottled(Exception ex)
         {
-            GUILayout.Space(4f);
-            GUILayout.Label("Pussy Island AutoMerge 1.5.0");
+            float now = Time.unscaledTime;
+            if (now < nextGuiErrorLogTime)
+                return;
 
-            if (GUILayout.Button("Auto-Merge: " + (autoMergeEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
-                autoMergeEnabled = !autoMergeEnabled;
-
-            if (GUILayout.Button("Auto-Collect: " + (autoCollectEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
-                autoCollectEnabled = !autoCollectEnabled;
-
-            if (GUILayout.Button("Auto-Bubble: " + (autoBubbleEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
-                autoBubbleEnabled = !autoBubbleEnabled;
-
-            if (GUILayout.Button("Quest protection: " + (questProtectionEnabled ? "ON" : "OFF"), GUILayout.Height(26f)))
-                questProtectionEnabled = !questProtectionEnabled;
-
-            GUILayout.Space(4f);
-            GUILayout.Label("Bubble reserve: " + CrystalSafeThreshold + " crystals");
-            GUILayout.Label("F8 - show/hide overlay");
+            nextGuiErrorLogTime = now + 5f;
+            MelonLogger.Warning("[AutoMerge] GUI error: " + ex.GetType().Name + ": " + ex.Message);
         }
 
         private bool EnsureBoard()

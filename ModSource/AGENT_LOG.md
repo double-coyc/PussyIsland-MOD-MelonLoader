@@ -33,6 +33,29 @@
 - Репозиторий инициализирован, remote `origin` = `https://github.com/double-coyc/PussyIsland-AutoMerge`.
 - Ветка `master` отправлена на GitHub (push успешен).
 
+## Хотфикс 1.5.0 — падение OnGUI
+
+### Симптом
+`System.NotSupportedException: Method unstripping failed at AutoMergePlugin.AutoMergeMod.OnGUI()` — кадр падал при открытии оверлея.
+
+### Причина
+`OnGUI` использовал `GUILayout.BeginArea/Button/Label/Height`, `GUI.skin.box` и `Event.current`. В IL2CPP-сборке игры эти члены не находятся при unstripping.
+
+### Исправление
+- `OnGUI` переведён на прямые вызовы `GUI.Box`, `GUI.Label`, `GUI.Button` с явными `Rect`.
+- Убраны `GUILayout*`, `GUI.skin.box`, `Event.current`, `EventType`.
+- Мышь и кнопки читаются через `UnityEngine.InputSystem.Mouse.current` (`position`, `leftButton.wasPressedThisFrame/isPressed/wasReleasedThisFrame`).
+- `overlayRect` = `(16, 16, 300, 225)` — все кнопки и подсказки внутри окна.
+- Перетаскивание за заголовок (22 px) сохранено; при взаимодействии с оверлеем `nextActionTime` сдвигается на 0.5 с.
+- Весь `OnGUI` обёрнут в `try/catch`; `LogGuiErrorThrottled` пишет `MelonLogger.Warning` не чаще одного раза в 5 секунд (`nextGuiErrorLogTime`).
+- `AutoMerge.csproj`: `GameDir` теперь берёт существующую установку (`D:\Programs\steam\...` при наличии MelonLoader), иначе стандартный путь Steam; переопределяется через `-p:GameDir=...`.
+
+### Репозиторий
+- Рабочая ветка — `main` (плоская структура: `AutoMergeMod.cs`, `AutoMerge.csproj`, `README.md`, `LICENSE`).
+- Коммит `20afd66` отправлен в `main`.
+- Готовый DLL в git не хранится: обновлён ассет `AutoMerge.dll` в GitHub Release `v1.5.0`, тег `v1.5.0` переставлен на `20afd66`.
+- SHA-256 нового DLL: `60C4D76F0E7E3325FDA4E7183A8211444FF50EA17A52896A3B55579ED826DE2D`.
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -40,5 +63,6 @@
 - [x] Quest protection можно отключить
 - [x] Версия 1.5.0
 - [x] README.md
-- [x] Release DLL в `Releases`
-- [x] Коммит и push
+- [x] Release DLL собран
+- [x] OnGUI без GUILayout/Event.current
+- [x] main чистый, DLL в GitHub Releases
