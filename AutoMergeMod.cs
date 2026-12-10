@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using MelonLoader;
@@ -15,7 +15,7 @@ using Il2CppPussyIsland.Screens.MergeBoard;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.6.0", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.6.1", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -25,15 +25,19 @@ namespace AutoMergePlugin
         private const int CrystalSafeThreshold = 150;
         private const float QuestRefreshInterval = 3f;
         private const float BubbleAttemptInterval = 0.7f;
+        private const float InstantRevealTimeScale = 8f;
+        private const float InstantRevealMaxSeconds = 2f;
+        private const float FastFlyDuration = 0.05f;
 
         private bool autoMergeEnabled = false;
         private bool autoCollectEnabled = false;
         private bool autoBubbleEnabled = true;
         private bool autoClaimEnabled = true;
+        private bool instantRevealEnabled = true;
         private bool questProtectionEnabled = true;
 
         private bool overlayVisible = false;
-        private Rect overlayRect = new Rect(16f, 16f, 300f, 240f);
+        private Rect overlayRect = new Rect(16f, 16f, 300f, 265f);
         private bool draggingOverlay = false;
         private Vector2 dragOffset = Vector2.zero;
 
@@ -42,6 +46,11 @@ namespace AutoMergePlugin
         private float nextQuestRefreshTime = 0f;
         private float nextGuiErrorLogTime = 0f;
         private float nextClaimScanTime = 0f;
+        private float nextRevealScanTime = 0f;
+
+        private bool timeScaleBoosted = false;
+        private float originalTimeScale = 1f;
+        private float boostStartedAt = 0f;
 
         private readonly Dictionary<int, float> claimCooldowns = new Dictionary<int, float>();
 
@@ -58,6 +67,11 @@ namespace AutoMergePlugin
         private static readonly PropertyInfo MoveTweenProp =
             typeof(GridItemView).GetProperty("moveTween", BindingFlags.Instance | BindingFlags.Public);
 
+        public override void OnDeinitializeMelon()
+        {
+            RestoreTimeScale();
+        }
+
         public override void OnUpdate()
         {
             Keyboard keyboard = Keyboard.current;
@@ -65,6 +79,7 @@ namespace AutoMergePlugin
                 overlayVisible = !overlayVisible;
 
             UpdateGameInputGuard();
+            TrySpeedUpRewardReveal();
             TryAutoClaim();
 
             Mouse mouse = Mouse.current;
@@ -132,7 +147,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.6.0");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.6.1");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -152,6 +167,14 @@ namespace AutoMergePlugin
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Claim: " + (autoClaimEnabled ? "ON" : "OFF")))
                     autoClaimEnabled = !autoClaimEnabled;
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Instant reveal: " + (instantRevealEnabled ? "ON" : "OFF")))
+                {
+                    instantRevealEnabled = !instantRevealEnabled;
+                    if (!instantRevealEnabled)
+                        RestoreTimeScale();
+                }
                 y += 30f;
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Quest protection: " + (questProtectionEnabled ? "ON" : "OFF")))
@@ -252,23 +275,103 @@ namespace AutoMergePlugin
             return null;
         }
 
-        private static void SpeedUpRewardReveal()
+        private void TrySpeedUpRewardReveal()
         {
+            if (!instantRevealEnabled)
+            {
+                RestoreTimeScale();
+                return;
+            }
+
+            if (Time.unscaledTime < nextRevealScanTime)
+                return;
+
+            nextRevealScanTime = Time.unscaledTime + 0.1f;
+
+            bool animating = false;
+
             try
             {
-                RewardSlotsAnimator[] animators = UnityEngine.Object.FindObjectsOfType<RewardSlotsAnimator>();
-                if (animators == null)
-                    return;
-
-                foreach (RewardSlotsAnimator animator in animators)
+                ChestAnimator[] chests = UnityEngine.Object.FindObjectsOfType<ChestAnimator>();
+                if (chests != null)
                 {
-                    if (animator != null && animator.isActiveAndEnabled && animator.delayBetweenRewards > 0f)
-                        animator.delayBetweenRewards = 0f;
+                    foreach (ChestAnimator chest in chests)
+                    {
+                        if (chest == null || !chest.isActiveAndEnabled)
+                            continue;
+
+                        Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> cs = chest.chestAnimCS;
+                        if (cs == null)
+                            continue;
+
+                        if (!cs.Task.IsCompleted)
+                            animating = true;
+                    }
+                }
+
+                RewardSlotsAnimator[] animators = UnityEngine.Object.FindObjectsOfType<RewardSlotsAnimator>();
+                if (animators != null)
+                {
+                    foreach (RewardSlotsAnimator animator in animators)
+                    {
+                        if (animator == null || !animator.isActiveAndEnabled)
+                            continue;
+
+                        if (animator.delayBetweenRewards > 0f)
+                            animator.delayBetweenRewards = 0f;
+
+                        Il2CppSystem.Collections.Generic.List<RewardSlot> slots = animator.rewardSlots;
+                        if (slots == null)
+                            continue;
+
+                        for (int i = 0; i < slots.Count; i++)
+                        {
+                            RewardSlot slot = slots[i];
+                            if (slot != null && slot.flyDuration > FastFlyDuration)
+                                slot.flyDuration = FastFlyDuration;
+                        }
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                LogGuiErrorThrottled(ex);
             }
+
+            if (animating)
+                BoostTimeScale();
+            else
+                RestoreTimeScale();
+        }
+
+        private void BoostTimeScale()
+        {
+            if (!timeScaleBoosted)
+            {
+                float current = Time.timeScale;
+                if (current <= 0.01f)
+                    return;
+
+                originalTimeScale = current;
+                boostStartedAt = Time.unscaledTime;
+                timeScaleBoosted = true;
+
+                if (current < InstantRevealTimeScale)
+                    Time.timeScale = InstantRevealTimeScale;
+                return;
+            }
+
+            if (Time.unscaledTime - boostStartedAt > InstantRevealMaxSeconds)
+                RestoreTimeScale();
+        }
+
+        private void RestoreTimeScale()
+        {
+            if (!timeScaleBoosted)
+                return;
+
+            timeScaleBoosted = false;
+            Time.timeScale = originalTimeScale;
         }
 
         private void TryAutoClaim()
@@ -278,12 +381,10 @@ namespace AutoMergePlugin
             if (Time.unscaledTime < nextClaimScanTime)
                 return;
 
-            nextClaimScanTime = Time.unscaledTime + 0.3f;
+            nextClaimScanTime = Time.unscaledTime + 0.2f;
 
             try
             {
-                SpeedUpRewardReveal();
-
                 Button[] buttons = UnityEngine.Object.FindObjectsOfType<Button>();
                 if (buttons == null || buttons.Length == 0)
                     return;
@@ -314,7 +415,7 @@ namespace AutoMergePlugin
 
                 if (target != null)
                 {
-                    claimCooldowns[target.GetInstanceID()] = Time.unscaledTime + 0.8f;
+                    claimCooldowns[target.GetInstanceID()] = Time.unscaledTime + 0.5f;
                     target.onClick.Invoke();
                 }
 
