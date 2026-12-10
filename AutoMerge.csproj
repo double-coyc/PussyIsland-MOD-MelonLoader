@@ -16,5 +16,7 @@
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.CoreModule.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Unity.InputSystem.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.IMGUIModule.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.UI.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Unity.TextMeshPro.dll" />
   </ItemGroup>
 </Project>
