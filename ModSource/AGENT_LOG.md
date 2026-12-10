@@ -105,6 +105,7 @@
 - `TrySpeedUpRewardReveal()` вызывается каждый кадр из `OnUpdate` с троттлингом 0.1 с.
 - Пока `ChestAnimator.chestAnimCS` не завершён (анимация открытия сундука реально ждёт), `BoostTimeScale()` поднимает `Time.timeScale` до `8` (`InstantRevealTimeScale`).
 - Ограничители: не более `2` с реального времени (`InstantRevealMaxSeconds`), не трогаем паузу (`timeScale <= 0.01`), исходное значение сохраняется в `originalTimeScale`.
+- После срабатывания лимита ставится `revealBoostLocked`: буст не включается повторно, пока анимация не закончится (`animating == false`), чтобы игра не залипла на ускоренной скорости.
 - `RestoreTimeScale()` возвращает `Time.timeScale` при завершении анимации, выключении тумблера `Instant reveal`, выгрузке мода (`OnDeinitializeMelon`).
 - Для `RewardSlotsAnimator`: `delayBetweenRewards = 0`.
 - Для `RewardSlot`: `flyDuration` снижается до `0.05` с (`FastFlyDuration`) — вместо `0`, чтобы не словить деление на длительность в твине.
@@ -116,9 +117,9 @@
 - Mono.Cecil: `TrySpeedUpRewardReveal` 25 вызовов, `BoostTimeScale` 5, `RestoreTimeScale` 1, `TryAutoClaim` 21, `OnGUI` 56, `OnUpdate` 19 — заглушек 0. Среди вызовов: `Task::get_IsCompleted`, `TaskCompletionSource`1<bool>::get_Task`, `RewardSlot::get/set_flyDuration`, `RewardSlotsAnimator::get/set_delayBetweenRewards` — все живые.
 
 ### Репозиторий (1.6.1)
-- Коммит `77a38e1` в `main`, тег `v1.6.1`.
+- Коммиты `77a38e1` (instant reveal) и `553ed81` (блокировка повторного буста) в `main`; тег `v1.6.1` указывает на `553ed81`.
 - GitHub Release `v1.6.1` (id `476867577`), ассет `AutoMerge.dll` (18 432 байта).
-- SHA-256 опубликованного DLL: `82140235B0DB6686C7C42181A8B56B3B158CE392E42C3CC2C141F3205C255EBD` (скачано и сверено).
+- SHA-256 опубликованного DLL: `7B181DB4DD88D55A0A653971E76D4C674F92E807891ACC9F5610B5649245E6B7` (сверено по `digest` API и скачиванием).
 - README обновлён: шесть тумблеров, раздел «Мгновенное раскрытие (Instant reveal)».
 
 ## Статус

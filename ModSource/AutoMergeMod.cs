@@ -49,6 +49,7 @@ namespace AutoMergePlugin
         private float nextRevealScanTime = 0f;
 
         private bool timeScaleBoosted = false;
+        private bool revealBoostLocked = false;
         private float originalTimeScale = 1f;
         private float boostStartedAt = 0f;
 
@@ -280,6 +281,7 @@ namespace AutoMergePlugin
             if (!instantRevealEnabled)
             {
                 RestoreTimeScale();
+                revealBoostLocked = false;
                 return;
             }
 
@@ -338,6 +340,9 @@ namespace AutoMergePlugin
                 LogGuiErrorThrottled(ex);
             }
 
+            if (!animating)
+                revealBoostLocked = false;
+
             if (animating)
                 BoostTimeScale();
             else
@@ -346,6 +351,9 @@ namespace AutoMergePlugin
 
         private void BoostTimeScale()
         {
+            if (revealBoostLocked)
+                return;
+
             if (!timeScaleBoosted)
             {
                 float current = Time.timeScale;
@@ -362,7 +370,10 @@ namespace AutoMergePlugin
             }
 
             if (Time.unscaledTime - boostStartedAt > InstantRevealMaxSeconds)
+            {
                 RestoreTimeScale();
+                revealBoostLocked = true;
+            }
         }
 
         private void RestoreTimeScale()
