@@ -4,14 +4,18 @@ using System.Reflection;
 using MelonLoader;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 using Il2CppBalancy.Models;
 using Il2CppPussyIsland;
 using Il2CppPussyIsland.Core.ServerData;
 using Il2CppPussyIsland.Items;
+using Il2CppPussyIsland.Popups;
+using Il2CppPussyIsland.Popups.Chest;
 using Il2CppPussyIsland.Screens.MergeBoard;
 using Il2CppPussyIsland.Services;
+using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.5.0", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.6.0", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -25,10 +29,11 @@ namespace AutoMergePlugin
         private bool autoMergeEnabled = false;
         private bool autoCollectEnabled = false;
         private bool autoBubbleEnabled = true;
+        private bool autoClaimEnabled = true;
         private bool questProtectionEnabled = true;
 
         private bool overlayVisible = false;
-        private Rect overlayRect = new Rect(16f, 16f, 300f, 225f);
+        private Rect overlayRect = new Rect(16f, 16f, 300f, 240f);
         private bool draggingOverlay = false;
         private Vector2 dragOffset = Vector2.zero;
 
@@ -36,6 +41,9 @@ namespace AutoMergePlugin
         private float nextBubbleTime = 0f;
         private float nextQuestRefreshTime = 0f;
         private float nextGuiErrorLogTime = 0f;
+        private float nextClaimScanTime = 0f;
+
+        private readonly Dictionary<int, float> claimCooldowns = new Dictionary<int, float>();
 
         private BoardManager cachedBoard = null;
         private QuestsService cachedQuests = null;
@@ -57,6 +65,7 @@ namespace AutoMergePlugin
                 overlayVisible = !overlayVisible;
 
             UpdateGameInputGuard();
+            TryAutoClaim();
 
             Mouse mouse = Mouse.current;
             if (mouse != null && (mouse.leftButton.isPressed || mouse.leftButton.wasReleasedThisFrame))
@@ -123,7 +132,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.5.0");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.6.0");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -139,6 +148,10 @@ namespace AutoMergePlugin
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Bubble: " + (autoBubbleEnabled ? "ON" : "OFF")))
                     autoBubbleEnabled = !autoBubbleEnabled;
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Claim: " + (autoClaimEnabled ? "ON" : "OFF")))
+                    autoClaimEnabled = !autoClaimEnabled;
                 y += 30f;
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Quest protection: " + (questProtectionEnabled ? "ON" : "OFF")))
@@ -178,6 +191,140 @@ namespace AutoMergePlugin
             Vector2 pointer = mouse.position.ReadValue();
             Vector2 guiPoint = new Vector2(pointer.x, Screen.height - pointer.y);
             return overlayRect.Contains(guiPoint);
+        }
+
+        private bool IsRewardClaimLabel(string label, out int priority)
+        {
+            priority = int.MaxValue;
+            if (string.IsNullOrEmpty(label))
+                return false;
+
+            string text = label.Trim().ToLowerInvariant();
+            if (text.Length == 0)
+                return false;
+
+            if (text.StartsWith("забрать") || text.StartsWith("claim") || text.StartsWith("collect") || text.StartsWith("take"))
+            {
+                priority = text.Contains("все") || text.Contains("all") ? 0 : 1;
+                return true;
+            }
+
+            if (text.StartsWith("получить"))
+            {
+                priority = text.Contains("все") ? 2 : 3;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static string GetButtonLabel(Button button)
+        {
+            if (button == null)
+                return null;
+
+            try
+            {
+                TMP_Text[] tmpTexts = button.GetComponentsInChildren<TMP_Text>(true);
+                if (tmpTexts != null)
+                {
+                    foreach (TMP_Text t in tmpTexts)
+                    {
+                        if (t != null && !string.IsNullOrEmpty(t.text))
+                            return t.text;
+                    }
+                }
+
+                Text[] legacyTexts = button.GetComponentsInChildren<Text>(true);
+                if (legacyTexts != null)
+                {
+                    foreach (Text t in legacyTexts)
+                    {
+                        if (t != null && !string.IsNullOrEmpty(t.text))
+                            return t.text;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return null;
+        }
+
+        private static void SpeedUpRewardReveal()
+        {
+            try
+            {
+                RewardSlotsAnimator[] animators = UnityEngine.Object.FindObjectsOfType<RewardSlotsAnimator>();
+                if (animators == null)
+                    return;
+
+                foreach (RewardSlotsAnimator animator in animators)
+                {
+                    if (animator != null && animator.isActiveAndEnabled && animator.delayBetweenRewards > 0f)
+                        animator.delayBetweenRewards = 0f;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void TryAutoClaim()
+        {
+            if (!autoClaimEnabled)
+                return;
+            if (Time.unscaledTime < nextClaimScanTime)
+                return;
+
+            nextClaimScanTime = Time.unscaledTime + 0.3f;
+
+            try
+            {
+                SpeedUpRewardReveal();
+
+                Button[] buttons = UnityEngine.Object.FindObjectsOfType<Button>();
+                if (buttons == null || buttons.Length == 0)
+                    return;
+
+                Button target = null;
+                int targetPriority = int.MaxValue;
+
+                foreach (Button button in buttons)
+                {
+                    if (button == null || !button.isActiveAndEnabled || !button.interactable)
+                        continue;
+
+                    int priority;
+                    if (!IsRewardClaimLabel(GetButtonLabel(button), out priority))
+                        continue;
+
+                    int id = button.GetInstanceID();
+                    float until;
+                    if (claimCooldowns.TryGetValue(id, out until) && Time.unscaledTime < until)
+                        continue;
+
+                    if (priority < targetPriority)
+                    {
+                        targetPriority = priority;
+                        target = button;
+                    }
+                }
+
+                if (target != null)
+                {
+                    claimCooldowns[target.GetInstanceID()] = Time.unscaledTime + 0.8f;
+                    target.onClick.Invoke();
+                }
+
+                if (claimCooldowns.Count > 300)
+                    claimCooldowns.Clear();
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
         }
 
         private void UpdateGameInputGuard()

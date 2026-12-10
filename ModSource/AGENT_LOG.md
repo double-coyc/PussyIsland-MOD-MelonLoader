@@ -77,6 +77,28 @@
 - Ассет `AutoMerge.dll` в Release `v1.5.0` заменён; SHA-256: `02B4DC7F1ACBAF3F9E6278ED0B12DEE28674152F908E6D2AEABBA1C603EE226E`.
 - GitHub сообщил, что репозиторий переименован: `double-coyc/PussyIsland-AutoMerge` → `double-coyc/PussyIsland-MOD-MelonLoader` (origin обновлён).
 
+## Версия 1.6.0 — быстрый сбор наград
+
+### Что добавлено
+- Тумблер **Auto-Claim** в оверлее (пятая кнопка), по умолчанию включён.
+- `TryAutoClaim()` вызывается каждый кадр из `OnGUI` (не чаще раза в 0.3 с, `nextClaimScanTime`).
+- Скан: `UnityEngine.Object.FindObjectsOfType<Button>()`, для каждой активной и `interactable` кнопки читается подпись через `GetComponentsInChildren<TMP_Text>(true)`, при отсутствии — через `UnityEngine.UI.Text`.
+- `IsRewardClaimLabel()` распознаёт «Забрать», «Забрать все», «Получить», «Получить все», а также `Claim`, `Collect`, `Take`; приоритет: «все» → обычные → «Получить все» → «Получить».
+- Клик — `button.onClick.Invoke()`, кулдаун 0.8 с на `GetInstanceID()`; словарь кулдаунов чистится при превышении 300 записей.
+- `SpeedUpRewardReveal()` выставляет `delayBetweenRewards = 0` всем активным `RewardSlotsAnimator`, чтобы предметы из сундука вылетали без паузы между слотами.
+- Высота оверлея увеличена до 240 px, добавлена строка версии 1.6.0 в заголовок.
+- В `AutoMerge.csproj` добавлены ссылки `UnityEngine.UI.dll` и `Unity.TextMeshPro.dll`.
+
+### Проверки
+- Release-сборка: 0 ошибок, 0 предупреждений.
+- Mono.Cecil по графу вызовов новых методов: `TryAutoClaim` 22 вызова, `SpeedUpRewardReveal` 6, `GetButtonLabel` 13, `OnGUI` 52, `OnUpdate` 18 — заглушек 0.
+
+### Репозиторий (1.6.0)
+- Коммит `c22ac7c` в `main`, тег `v1.6.0` указывает на него.
+- Создан GitHub Release `v1.6.0` (id `476856603`) с ассетом `AutoMerge.dll` (17 408 байт).
+- SHA-256 опубликованного DLL: `2EF52CA86C8280DE4BA9415126109141DFBA78EACFF118EB635C4E3AB8925D33` (скачано и сверено).
+- README обновлён: пять тумблеров, раздел про быстрый сбор наград, версия 1.6.0.
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -88,3 +110,5 @@
 - [x] OnGUI без GUILayout/Event.current
 - [x] main чистый, DLL в GitHub Releases
 - [x] Окно двигается без движения игры
+- [x] Auto-Claim: авто-получение наград с ускорением анимации
+- [x] Версия 1.6.0, Release `v1.6.0`, README обновлён
