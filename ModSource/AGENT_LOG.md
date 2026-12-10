@@ -1,4 +1,4 @@
-﻿# AGENT_LOG - PussyIsland AutoMerge
+# AGENT_LOG - PussyIsland AutoMerge
 
 ## Версия 1.5.0
 
@@ -99,6 +99,28 @@
 - SHA-256 опубликованного DLL: `2EF52CA86C8280DE4BA9415126109141DFBA78EACFF118EB635C4E3AB8925D33` (скачано и сверено).
 - README обновлён: пять тумблеров, раздел про быстрый сбор наград, версия 1.6.0.
 
+## Версия 1.6.1 — мгновенное раскрытие наград
+
+### Что добавлено
+- `TrySpeedUpRewardReveal()` вызывается каждый кадр из `OnUpdate` с троттлингом 0.1 с.
+- Пока `ChestAnimator.chestAnimCS` не завершён (анимация открытия сундука реально ждёт), `BoostTimeScale()` поднимает `Time.timeScale` до `8` (`InstantRevealTimeScale`).
+- Ограничители: не более `2` с реального времени (`InstantRevealMaxSeconds`), не трогаем паузу (`timeScale <= 0.01`), исходное значение сохраняется в `originalTimeScale`.
+- `RestoreTimeScale()` возвращает `Time.timeScale` при завершении анимации, выключении тумблера `Instant reveal`, выгрузке мода (`OnDeinitializeMelon`).
+- Для `RewardSlotsAnimator`: `delayBetweenRewards = 0`.
+- Для `RewardSlot`: `flyDuration` снижается до `0.05` с (`FastFlyDuration`) — вместо `0`, чтобы не словить деление на длительность в твине.
+- Скан кнопок наград ускорен: `nextClaimScanTime = +0.2f`, кулдаун кнопки `0.5f`.
+- Шестой тумблер `Instant reveal` в оверлее, высота окна 265 px, заголовок 1.6.1.
+
+### Проверки
+- Release-сборка: 0 ошибок, 0 предупреждений.
+- Mono.Cecil: `TrySpeedUpRewardReveal` 25 вызовов, `BoostTimeScale` 5, `RestoreTimeScale` 1, `TryAutoClaim` 21, `OnGUI` 56, `OnUpdate` 19 — заглушек 0. Среди вызовов: `Task::get_IsCompleted`, `TaskCompletionSource`1<bool>::get_Task`, `RewardSlot::get/set_flyDuration`, `RewardSlotsAnimator::get/set_delayBetweenRewards` — все живые.
+
+### Репозиторий (1.6.1)
+- Коммит `77a38e1` в `main`, тег `v1.6.1`.
+- GitHub Release `v1.6.1` (id `476867577`), ассет `AutoMerge.dll` (18 432 байта).
+- SHA-256 опубликованного DLL: `82140235B0DB6686C7C42181A8B56B3B158CE392E42C3CC2C141F3205C255EBD` (скачано и сверено).
+- README обновлён: шесть тумблеров, раздел «Мгновенное раскрытие (Instant reveal)».
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -112,3 +134,4 @@
 - [x] Окно двигается без движения игры
 - [x] Auto-Claim: авто-получение наград с ускорением анимации
 - [x] Версия 1.6.0, Release `v1.6.0`, README обновлён
+- [x] Instant reveal: пропуск анимации открытия, Release `v1.6.1`
