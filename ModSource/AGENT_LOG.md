@@ -56,6 +56,27 @@
 - Готовый DLL в git не хранится: обновлён ассет `AutoMerge.dll` в GitHub Release `v1.5.0`, тег `v1.5.0` переставлен на `20afd66`.
 - SHA-256 нового DLL: `60C4D76F0E7E3325FDA4E7183A8211444FF50EA17A52896A3B55579ED826DE2D`.
 
+## Хотфикс: оверлей двигал игру
+
+### Симптом
+При перетаскивании окна за заголовок вместе с ним двигалась доска/камера.
+
+### Причина
+`OnGUI` только читает мышь, а игра опрашивает Input System в своём `Update` независимо от IMGUI. Нажатие и drag «проваливались» в игру.
+
+### Исправление
+- Добавлен `UpdateGameInputGuard()`, вызывается каждый кадр из `OnUpdate`.
+- `IsPointerOverOverlay()` считает позицию курсора в GUI-координатах (`Screen.height - mouse.y`) и проверяет `overlayRect.Contains`.
+- Пока курсор внутри окна: `CameraMoveStandalone.isMouseDrag = false` + `enabled = false`, `BoardDragManager.isDrag = false` + `enabled = false`.
+- Когда курсор выходит (или окно скрыто по F8): флаги сбрасываются и оба компонента включаются обратно, чтобы не было рывка камеры.
+- Всё обёрнуто в `try/catch` с предупреждением в лог `[AutoMerge] Input guard error: ...`.
+- Проверено через Mono.Cecil: в `UpdateGameInputGuard` и `OnUpdate` нет вызовов-заглушек (`STUBS=0`).
+
+### Репозиторий (обновление)
+- Коммит `227ab16` в `main`; тег `v1.5.0` переставлен на него.
+- Ассет `AutoMerge.dll` в Release `v1.5.0` заменён; SHA-256: `02B4DC7F1ACBAF3F9E6278ED0B12DEE28674152F908E6D2AEABBA1C603EE226E`.
+- GitHub сообщил, что репозиторий переименован: `double-coyc/PussyIsland-AutoMerge` → `double-coyc/PussyIsland-MOD-MelonLoader` (origin обновлён).
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -66,3 +87,4 @@
 - [x] Release DLL собран
 - [x] OnGUI без GUILayout/Event.current
 - [x] main чистый, DLL в GitHub Releases
+- [x] Окно двигается без движения игры
