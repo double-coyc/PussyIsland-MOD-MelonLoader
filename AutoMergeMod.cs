@@ -5,6 +5,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using Il2CppBalancy.Models;
+using Il2CppPussyIsland;
 using Il2CppPussyIsland.Core.ServerData;
 using Il2CppPussyIsland.Items;
 using Il2CppPussyIsland.Screens.MergeBoard;
@@ -39,6 +40,10 @@ namespace AutoMergePlugin
         private BoardManager cachedBoard = null;
         private QuestsService cachedQuests = null;
 
+        private CameraMoveStandalone cachedCameraMove = null;
+        private BoardDragManager cachedBoardDrag = null;
+        private bool gameInputSuppressed = false;
+
         private readonly Dictionary<string, int> questNeedCounts = new Dictionary<string, int>();
         private readonly HashSet<string> questProtectedIds = new HashSet<string>();
 
@@ -50,6 +55,8 @@ namespace AutoMergePlugin
             Keyboard keyboard = Keyboard.current;
             if (keyboard != null && keyboard.f8Key.wasPressedThisFrame)
                 overlayVisible = !overlayVisible;
+
+            UpdateGameInputGuard();
 
             Mouse mouse = Mouse.current;
             if (mouse != null && (mouse.leftButton.isPressed || mouse.leftButton.wasReleasedThisFrame))
@@ -157,6 +164,68 @@ namespace AutoMergePlugin
 
             nextGuiErrorLogTime = now + 5f;
             MelonLogger.Warning("[AutoMerge] GUI error: " + ex.GetType().Name + ": " + ex.Message);
+        }
+
+        private bool IsPointerOverOverlay()
+        {
+            if (!overlayVisible)
+                return false;
+
+            Mouse mouse = Mouse.current;
+            if (mouse == null)
+                return false;
+
+            Vector2 pointer = mouse.position.ReadValue();
+            Vector2 guiPoint = new Vector2(pointer.x, Screen.height - pointer.y);
+            return overlayRect.Contains(guiPoint);
+        }
+
+        private void UpdateGameInputGuard()
+        {
+            bool shouldSuppress = IsPointerOverOverlay();
+            if (shouldSuppress == gameInputSuppressed)
+                return;
+
+            gameInputSuppressed = shouldSuppress;
+
+            try
+            {
+                if (shouldSuppress)
+                {
+                    if (cachedCameraMove == null)
+                        cachedCameraMove = UnityEngine.Object.FindObjectOfType<CameraMoveStandalone>();
+                    if (cachedCameraMove != null)
+                    {
+                        cachedCameraMove.isMouseDrag = false;
+                        cachedCameraMove.enabled = false;
+                    }
+
+                    if (cachedBoardDrag == null)
+                        cachedBoardDrag = UnityEngine.Object.FindObjectOfType<BoardDragManager>();
+                    if (cachedBoardDrag != null)
+                    {
+                        cachedBoardDrag.isDrag = false;
+                        cachedBoardDrag.enabled = false;
+                    }
+                }
+                else
+                {
+                    if (cachedCameraMove != null)
+                    {
+                        cachedCameraMove.isMouseDrag = false;
+                        cachedCameraMove.enabled = true;
+                    }
+                    if (cachedBoardDrag != null)
+                    {
+                        cachedBoardDrag.isDrag = false;
+                        cachedBoardDrag.enabled = true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[AutoMerge] Input guard error: " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
 
         private bool EnsureBoard()
