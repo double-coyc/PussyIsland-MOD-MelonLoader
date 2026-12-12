@@ -7,6 +7,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using Il2CppBalancy.Models;
 using Il2CppPussyIsland;
+using Il2CppPussyIsland.Characters;
 using Il2CppPussyIsland.Core.ServerData;
 using Il2CppPussyIsland.Items;
 using Il2CppPussyIsland.Popups;
@@ -16,7 +17,7 @@ using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.2", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.3", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -29,6 +30,13 @@ namespace AutoMergePlugin
         private const float InstantRevealTimeScale = 8f;
         private const float InstantRevealMaxSeconds = 2f;
         private const float FastFlyDuration = 0.05f;
+
+        // Keeps the periodic state dump out of the release console; set to true
+        // while investigating a dialog that does not advance.
+        private static readonly bool VerboseDiagnostics = false;
+
+        private static readonly string[] NextLabels = { "Далее", "Дальше", "Next" };
+        private static readonly string[] SkipAllLabels = { "Пропустить всё", "Пропустить все", "Skip all" };
 
         private bool autoMergeEnabled = false;
         private bool autoCollectEnabled = false;
@@ -55,10 +63,17 @@ namespace AutoMergePlugin
 
         private int handledDialogId = 0;
         private bool dialogSkipPressed = false;
+        private float dialogSkipPressedAt = 0f;
         private float dialogOpenedAt = 0f;
         private int handledDialog2Id = 0;
         private bool dialog2SkipPressed = false;
+        private float dialog2SkipPressedAt = 0f;
         private float dialog2OpenedAt = 0f;
+        private bool previewLogPending = true;
+        private float nextPreviewActionTime = 0f;
+        private float nextPopupDiagTime = 0f;
+        private float nextChatDiagTime = 0f;
+        private float nextLabelMissLogTime = 0f;
 
         private bool timeScaleBoosted = false;
         private bool revealBoostLocked = false;
@@ -161,7 +176,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.2");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.3");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -431,25 +446,285 @@ namespace AutoMergePlugin
 
         private void SkipStoryChat()
         {
-            ChatPanel chat = UnityEngine.Object.FindObjectOfType<ChatPanel>();
-            if (chat == null || !chat.isActiveAndEnabled)
+            // The game keeps several ChatPanel instances alive (main story, dates,
+            // character screens), so every active one must be handled.
+            ChatPanel[] chats = UnityEngine.Object.FindObjectsOfType<ChatPanel>();
+            if (chats == null)
                 return;
 
-            if (TryClickAnswer(chat))
+            bool previewSeen = false;
+            bool acted = false;
+
+            if (VerboseDiagnostics && Time.unscaledTime >= nextChatDiagTime)
+            {
+                nextChatDiagTime = Time.unscaledTime + 2f;
+                LogChatPanels(chats);
+            }
+
+            for (int i = 0; i < chats.Length; i++)
+            {
+                ChatPanel chat = chats[i];
+                if (chat == null || !chat.gameObject.activeInHierarchy)
+                    continue;
+
+                if (TryClickAnswer(chat))
+                {
+                    acted = true;
+                    continue;
+                }
+
+                GameObject preview = chat.printPreview;
+                if (preview == null || !preview.activeInHierarchy)
+                    continue;
+
+                previewSeen = true;
+
+                if (VerboseDiagnostics && previewLogPending)
+                {
+                    previewLogPending = false;
+                    LogPreviewState(chat, preview);
+                }
+
+                if (Time.unscaledTime < nextPreviewActionTime)
+                    continue;
+
+                nextPreviewActionTime = Time.unscaledTime + 0.3f;
+                acted = true;
+                AdvanceStoryChat(chat, preview);
+            }
+
+            if (!previewSeen)
+                previewLogPending = true;
+
+            // Some screens do not expose the "next" hint through printPreview,
+            // so match the label itself as a last resort.
+            if (!acted && Time.unscaledTime >= nextPreviewActionTime &&
+                TryPressLabelButton(NextLabels, "story next"))
+            {
+                nextPreviewActionTime = Time.unscaledTime + 0.3f;
+            }
+        }
+
+        private void LogChatPanels(ChatPanel[] chats)
+        {
+            if (chats == null || chats.Length == 0)
                 return;
 
-            GameObject preview = chat.printPreview;
-            if (preview != null && preview.activeInHierarchy)
+            try
+            {
+                string text = "count=" + chats.Length;
+
+                for (int i = 0; i < chats.Length && i < 4; i++)
+                {
+                    ChatPanel chat = chats[i];
+                    if (chat == null)
+                    {
+                        text += " #" + i + "(null)";
+                        continue;
+                    }
+
+                    GameObject preview = null;
+                    try
+                    {
+                        preview = chat.printPreview;
+                    }
+                    catch
+                    {
+                    }
+
+                    int answers = 0;
+                    try
+                    {
+                        var panels = chat.answerPanels;
+                        if (panels != null)
+                        {
+                            for (int p = 0; p < panels.Length; p++)
+                            {
+                                AnswerPanel panel = panels[p];
+                                if (panel != null && panel.gameObject.activeInHierarchy)
+                                    answers++;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    text += " #" + i + "(act=" + chat.gameObject.activeInHierarchy +
+                        " prev=" + (preview != null && preview.activeInHierarchy) +
+                        " ans=" + answers + ")";
+                }
+
+                MelonLogger.Msg("[AutoMerge] chat: " + text);
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private void AdvanceStoryChat(ChatPanel chat, GameObject preview)
+        {
+            // The game's own tap handler: starts/skips the message print and
+            // advances to the next line.
+            try
+            {
                 chat.PreviewOrSkipProcess();
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+
+            // If the game is still waiting for the tap, complete its wait source.
+            TryCompleteWait(chat.printPreviewCS);
+
+            // Direct click as a fallback: some screens only react to the button
+            // that owns the "next" hint.
+            TryPressButtonIn(preview);
+        }
+
+        private void TryPressButtonIn(GameObject root)
+        {
+            if (root == null)
+                return;
+
+            try
+            {
+                Button[] buttons = root.GetComponentsInChildren<Button>(true);
+                if (buttons == null)
+                    return;
+
+                for (int i = 0; i < buttons.Length; i++)
+                {
+                    Button button = buttons[i];
+                    if (button == null || !button.isActiveAndEnabled || !button.interactable)
+                        continue;
+
+                    button.onClick.Invoke();
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private bool TryPressLabelButton(string[] needles, string source)
+        {
+            try
+            {
+                TextMeshProUGUI[] texts = UnityEngine.Object.FindObjectsOfType<TextMeshProUGUI>();
+                if (texts == null)
+                    return false;
+
+                for (int i = 0; i < texts.Length; i++)
+                {
+                    TextMeshProUGUI text = texts[i];
+                    if (text == null || !text.gameObject.activeInHierarchy)
+                        continue;
+
+                    string value = text.text;
+                    if (string.IsNullOrEmpty(value) || !ContainsLabel(value, needles))
+                        continue;
+
+                    Button button = text.GetComponentInParent<Button>();
+                    if (button == null || !button.isActiveAndEnabled || !button.interactable)
+                    {
+                        if (VerboseDiagnostics && Time.unscaledTime >= nextLabelMissLogTime)
+                        {
+                            nextLabelMissLogTime = Time.unscaledTime + 2f;
+                            MelonLogger.Msg("[AutoMerge] label '" + value + "' without active button (" + source + ")");
+                        }
+
+                        continue;
+                    }
+
+                    button.onClick.Invoke();
+                    MelonLogger.Msg("[AutoMerge] pressed '" + value + "' (" + source + ")");
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+
+            return false;
+        }
+
+        private static bool ContainsLabel(string value, string[] needles)
+        {
+            for (int i = 0; i < needles.Length; i++)
+            {
+                if (value.IndexOf(needles[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private void LogPreviewState(ChatPanel chat, GameObject preview)
+        {
+            try
+            {
+                Button[] buttons = preview.GetComponentsInChildren<Button>(true);
+                int active = 0;
+                string names = string.Empty;
+
+                if (buttons != null)
+                {
+                    foreach (Button b in buttons)
+                    {
+                        if (b == null || !b.isActiveAndEnabled || !b.interactable)
+                            continue;
+
+                        active++;
+                        if (names.Length < 200)
+                            names += " '" + b.gameObject.name + "'";
+                    }
+                }
+
+                MelonLogger.Msg("[AutoMerge] story preview: buttons=" + active + names + " wait=" + DescribePreviewWait(chat));
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private static string DescribePreviewWait(ChatPanel chat)
+        {
+            try
+            {
+                Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> cs = chat.printPreviewCS;
+                if (cs == null)
+                    return "none";
+
+                Il2CppSystem.Threading.Tasks.Task task = cs.Task;
+                if (task == null || task.IsCompleted)
+                    return "done";
+
+                return "pending";
+            }
+            catch (Exception ex)
+            {
+                return "error:" + ex.GetType().Name;
+            }
         }
 
         private bool TryClickAnswer(ChatPanel chat)
         {
             if (Time.unscaledTime < nextAnswerClickTime)
                 return false;
+
             var panels = chat.answerPanels;
             if (panels == null)
                 return false;
+
+            int wrong = GetWrongVariant(chat);
+            AnswerPanel best = null;
 
             for (int i = 0; i < panels.Length; i++)
             {
@@ -461,12 +736,75 @@ namespace AutoMergePlugin
                 if (button == null || !button.interactable)
                     continue;
 
-                nextAnswerClickTime = Time.unscaledTime + 0.4f;
-                panel.OnClicked();
-                return true;
+                if (best == null)
+                    best = panel;
+
+                if (wrong >= 0 && panel.inx == wrong)
+                    continue;
+
+                best = panel;
+                break;
             }
 
-            return false;
+            if (best == null)
+                return false;
+
+            nextAnswerClickTime = Time.unscaledTime + 0.4f;
+            MelonLogger.Msg("[AutoMerge] answer: inx=" + best.inx + " wrong=" + wrong + " panels=" + DescribeAnswerPanels(chat));
+            best.OnClicked();
+            return true;
+        }
+
+        private string DescribeAnswerPanels(ChatPanel chat)
+        {
+            var panels = chat.answerPanels;
+            if (panels == null)
+                return "none";
+
+            string text = string.Empty;
+
+            try
+            {
+                for (int i = 0; i < panels.Length; i++)
+                {
+                    AnswerPanel panel = panels[i];
+                    if (panel == null)
+                    {
+                        text += " [null]";
+                        continue;
+                    }
+
+                    string state = (panel.gameObject.activeInHierarchy ? "a" : "-");
+
+                    Button button = panel.btn;
+                    if (button != null && button.interactable)
+                        state += "i";
+
+                    text += " [" + panel.inx + " " + state + "]";
+                }
+            }
+            catch (Exception ex)
+            {
+                text += " err:" + ex.GetType().Name;
+            }
+
+            return text;
+        }
+
+        private int GetWrongVariant(ChatPanel chat)
+        {
+            try
+            {
+                StoryHandler.Block block = chat.answerBlock;
+                if (block != null)
+                    return block.WrongVariant;
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+
+            return -1;
         }
 
         private void SkipDialogPopups()
@@ -523,35 +861,73 @@ namespace AutoMergePlugin
             {
                 handledDialogId = id;
                 dialogSkipPressed = false;
+                dialogSkipPressedAt = 0f;
                 dialogOpenedAt = Time.unscaledTime;
+            }
+
+            if (VerboseDiagnostics && Time.unscaledTime >= nextPopupDiagTime)
+            {
+                nextPopupDiagTime = Time.unscaledTime + 1f;
+                LogPopupState("dialog", id, popup.skipAllBtn, popup.nextBtn,
+                    popup.isSkipClicked, null, popup.openCloseCS, popup.currentPreviewCs);
             }
 
             // Never touch a dialog that is still opening or closing.
             if (!IsDialogStageReady(popup.openCloseCS) && Time.unscaledTime - dialogOpenedAt < 1.5f)
                 return;
 
-            if (dialogSkipPressed)
-                return;
-
-            if (popup.isSkipClicked)
+            if (!dialogSkipPressed)
             {
-                dialogSkipPressed = true;
-                return;
+                if (popup.isSkipClicked)
+                {
+                    dialogSkipPressed = true;
+                    dialogSkipPressedAt = Time.unscaledTime;
+                    return;
+                }
+
+                // "Skip all" finishes the whole dialog in one press.
+                if (TryPressButton(popup.skipAllBtn))
+                {
+                    dialogSkipPressed = true;
+                    dialogSkipPressedAt = Time.unscaledTime;
+                    MelonLogger.Msg("[AutoMerge] dialog: pressed skip-all");
+                    return;
+                }
             }
-
-            // "Skip all" finishes the whole dialog in one press, so press it once
-            // and leave the game's own state machine alone.
-            if (TryPressButton(popup.skipAllBtn))
+            else if (Time.unscaledTime - dialogSkipPressedAt < 1.5f)
             {
-                dialogSkipPressed = true;
+                // Give "skip all" time to finish; if it did nothing, fall back
+                // to pressing "next" below.
                 return;
             }
 
             if (Time.unscaledTime < nextDialogNextTime)
                 return;
 
+            nextDialogNextTime = Time.unscaledTime + 0.4f;
+
+            // The visible "Далее >>" is not the nextBtn component (it is often
+            // disabled); the game advances from its own handler/click zone.
+            try
+            {
+                popup.PreviewOrSkipProcess();
+                return;
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+
             if (TryPressButton(popup.nextBtn))
-                nextDialogNextTime = Time.unscaledTime + 0.5f;
+                return;
+
+            if (TryPressButton(popup.bg))
+                return;
+
+            if (TryPressLabelButton(NextLabels, "dialog next"))
+                return;
+
+            TryCompleteWait(popup.currentPreviewCs);
         }
 
         private void HandleDialogPopup2(DialogPopup2 popup)
@@ -562,32 +938,134 @@ namespace AutoMergePlugin
             {
                 handledDialog2Id = id;
                 dialog2SkipPressed = false;
+                dialog2SkipPressedAt = 0f;
                 dialog2OpenedAt = Time.unscaledTime;
+            }
+
+            if (VerboseDiagnostics && Time.unscaledTime >= nextPopupDiagTime)
+            {
+                nextPopupDiagTime = Time.unscaledTime + 1f;
+                LogPopupState("dialog2", id, popup.skipAllBtn, popup.nextBtn,
+                    popup.isSkipClicked, popup.canAdvance, popup.openCloseCS, popup.currentPreviewCs);
             }
 
             if (!IsDialogStageReady(popup.openCloseCS) && Time.unscaledTime - dialog2OpenedAt < 1.5f)
                 return;
 
-            if (dialog2SkipPressed)
-                return;
-
-            if (popup.isSkipClicked)
+            if (!dialog2SkipPressed)
             {
-                dialog2SkipPressed = true;
-                return;
+                if (popup.isSkipClicked)
+                {
+                    dialog2SkipPressed = true;
+                    dialog2SkipPressedAt = Time.unscaledTime;
+                    return;
+                }
+
+                if (TryPressButton(popup.skipAllBtn))
+                {
+                    dialog2SkipPressed = true;
+                    dialog2SkipPressedAt = Time.unscaledTime;
+                    MelonLogger.Msg("[AutoMerge] dialog2: pressed skip-all");
+                    return;
+                }
             }
-
-            if (TryPressButton(popup.skipAllBtn))
+            else if (Time.unscaledTime - dialog2SkipPressedAt < 1.5f)
             {
-                dialog2SkipPressed = true;
                 return;
             }
 
             if (Time.unscaledTime < nextDialogNextTime)
                 return;
 
+            nextDialogNextTime = Time.unscaledTime + 0.4f;
+
+            // OnNextBtn is exactly what the "Далее >>" tap runs.
+            try
+            {
+                popup.OnNextBtn();
+                return;
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+
             if (TryPressButton(popup.nextBtn))
-                nextDialogNextTime = Time.unscaledTime + 0.5f;
+                return;
+
+            if (TryPressButton(popup.bg))
+                return;
+
+            if (TryPressLabelButton(NextLabels, "dialog2 next"))
+                return;
+
+            TryCompleteWait(popup.currentPreviewCs);
+        }
+
+        private static void TryCompleteWait(Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> cs)
+        {
+            try
+            {
+                if (cs == null)
+                    return;
+
+                Il2CppSystem.Threading.Tasks.Task task = cs.Task;
+                if (task != null && !task.IsCompleted)
+                    cs.TrySetResult(true);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void LogPopupState(string tag, int id, Button skip, Button next, bool isSkipClicked,
+            bool? canAdvance, Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> openClose,
+            Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> preview)
+        {
+            try
+            {
+                string text = "[AutoMerge] " + tag + " id=" + id +
+                    " skip=" + DescribeButton(skip) +
+                    " next=" + DescribeButton(next) +
+                    " isSkip=" + isSkipClicked;
+
+                if (canAdvance.HasValue)
+                    text += " canAdv=" + canAdvance.Value;
+
+                text += " open=" + DescribeWait(openClose) + " preview=" + DescribeWait(preview);
+                MelonLogger.Msg(text);
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private static string DescribeButton(Button button)
+        {
+            if (button == null)
+                return "none";
+
+            return (button.isActiveAndEnabled ? "on" : "off") + (button.interactable ? "+" : "-");
+        }
+
+        private static string DescribeWait(Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> cs)
+        {
+            try
+            {
+                if (cs == null)
+                    return "none";
+
+                Il2CppSystem.Threading.Tasks.Task task = cs.Task;
+                if (task == null || task.IsCompleted)
+                    return "done";
+
+                return "pending";
+            }
+            catch (Exception ex)
+            {
+                return "err:" + ex.GetType().Name;
+            }
         }
 
         private static bool IsDialogStageReady(Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> cs)
