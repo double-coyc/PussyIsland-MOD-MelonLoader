@@ -16,7 +16,7 @@ using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.0", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.1", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -51,6 +51,19 @@ namespace AutoMergePlugin
         private float nextRevealScanTime = 0f;
         private float nextDialogScanTime = 0f;
         private float nextAnswerClickTime = 0f;
+        private float nextDialogNextTime = 0f;
+
+        private int handledDialogId = 0;
+        private bool dialogSkipPressed = false;
+        private float dialogOpenedAt = 0f;
+        private int handledDialog2Id = 0;
+        private bool dialog2SkipPressed = false;
+        private float dialog2OpenedAt = 0f;
+
+        private bool dialogDelaysCaptured = false;
+        private float originalChatPrintDelay = 0f;
+        private float originalDialogMsgDelay = 0f;
+        private float originalDialog2MsgDelay = 0f;
 
         private bool timeScaleBoosted = false;
         private bool revealBoostLocked = false;
@@ -75,6 +88,7 @@ namespace AutoMergePlugin
         public override void OnDeinitializeMelon()
         {
             RestoreTimeScale();
+            RestoreDialogDelays();
         }
 
         public override void OnUpdate()
@@ -153,7 +167,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.0");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.1");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -397,7 +411,15 @@ namespace AutoMergePlugin
         private void TryAutoSkipDialogs()
         {
             if (!autoSkipDialogsEnabled)
+            {
+                RestoreDialogDelays();
+                handledDialogId = 0;
+                handledDialog2Id = 0;
+                dialogSkipPressed = false;
+                dialog2SkipPressed = false;
                 return;
+            }
+
             if (Time.unscaledTime < nextDialogScanTime)
                 return;
 
@@ -405,8 +427,46 @@ namespace AutoMergePlugin
 
             try
             {
+                ApplyFastDialogDelays();
                 SkipStoryChat();
                 SkipDialogPopups();
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private void ApplyFastDialogDelays()
+        {
+            if (!dialogDelaysCaptured)
+            {
+                originalChatPrintDelay = ChatPanel.printAnimDelaySec;
+                originalDialogMsgDelay = DialogPopup.msgAnimDelaySec;
+                originalDialog2MsgDelay = DialogPopup2.msgDelaySec;
+                dialogDelaysCaptured = true;
+            }
+
+            if (ChatPanel.printAnimDelaySec > 0f)
+                ChatPanel.printAnimDelaySec = 0f;
+            if (DialogPopup.msgAnimDelaySec > 0f)
+                DialogPopup.msgAnimDelaySec = 0f;
+            if (DialogPopup2.msgDelaySec > 0f)
+                DialogPopup2.msgDelaySec = 0f;
+        }
+
+        private void RestoreDialogDelays()
+        {
+            if (!dialogDelaysCaptured)
+                return;
+
+            dialogDelaysCaptured = false;
+
+            try
+            {
+                ChatPanel.printAnimDelaySec = originalChatPrintDelay;
+                DialogPopup.msgAnimDelaySec = originalDialogMsgDelay;
+                DialogPopup2.msgDelaySec = originalDialog2MsgDelay;
             }
             catch (Exception ex)
             {
@@ -419,9 +479,6 @@ namespace AutoMergePlugin
             ChatPanel chat = UnityEngine.Object.FindObjectOfType<ChatPanel>();
             if (chat == null || !chat.isActiveAndEnabled)
                 return;
-
-            if (ChatPanel.printAnimDelaySec > 0f)
-                ChatPanel.printAnimDelaySec = 0f;
 
             if (TryClickAnswer(chat))
                 return;
@@ -459,41 +516,132 @@ namespace AutoMergePlugin
 
         private void SkipDialogPopups()
         {
-            DialogPopup[] popups = UnityEngine.Object.FindObjectsOfType<DialogPopup>();
-            if (popups != null)
+            if (timeScaleBoosted)
+                return;
+
+            DialogPopup popup = FindActivePopup<DialogPopup>();
+            DialogPopup2 popup2 = FindActivePopup<DialogPopup2>();
+
+            if (popup == null && popup2 == null)
             {
-                foreach (DialogPopup popup in popups)
-                {
-                    if (popup == null || !popup.isActiveAndEnabled)
-                        continue;
-
-                    if (DialogPopup.msgAnimDelaySec > 0f)
-                        DialogPopup.msgAnimDelaySec = 0f;
-
-                    if (!popup.isSkipClicked && TryPressButton(popup.skipAllBtn))
-                        continue;
-
-                    TryPressButton(popup.nextBtn);
-                }
+                handledDialogId = 0;
+                handledDialog2Id = 0;
+                dialogSkipPressed = false;
+                dialog2SkipPressed = false;
+                return;
             }
 
-            DialogPopup2[] popups2 = UnityEngine.Object.FindObjectsOfType<DialogPopup2>();
-            if (popups2 != null)
+            if (popup != null)
+                HandleDialogPopup(popup);
+
+            if (popup2 != null)
+                HandleDialogPopup2(popup2);
+        }
+
+        private static T FindActivePopup<T>() where T : UnityEngine.Object
+        {
+            T[] popups = UnityEngine.Object.FindObjectsOfType<T>();
+            if (popups == null)
+                return null;
+
+            for (int i = 0; i < popups.Length; i++)
             {
-                foreach (DialogPopup2 popup in popups2)
-                {
-                    if (popup == null || !popup.isActiveAndEnabled)
-                        continue;
+                T item = popups[i];
+                if (item == null)
+                    continue;
 
-                    if (DialogPopup2.msgDelaySec > 0f)
-                        DialogPopup2.msgDelaySec = 0f;
+                Behaviour behaviour = item as Behaviour;
+                if (behaviour != null && !behaviour.isActiveAndEnabled)
+                    continue;
 
-                    if (!popup.isSkipClicked && TryPressButton(popup.skipAllBtn))
-                        continue;
-
-                    TryPressButton(popup.nextBtn);
-                }
+                return item;
             }
+
+            return null;
+        }
+
+        private void HandleDialogPopup(DialogPopup popup)
+        {
+            int id = popup.GetInstanceID();
+
+            if (id != handledDialogId)
+            {
+                handledDialogId = id;
+                dialogSkipPressed = false;
+                dialogOpenedAt = Time.unscaledTime;
+            }
+
+            // Never touch a dialog that is still opening or closing.
+            if (!IsDialogStageReady(popup.openCloseCS) && Time.unscaledTime - dialogOpenedAt < 1.5f)
+                return;
+
+            if (dialogSkipPressed)
+                return;
+
+            if (popup.isSkipClicked)
+            {
+                dialogSkipPressed = true;
+                return;
+            }
+
+            // "Skip all" finishes the whole dialog in one press, so press it once
+            // and leave the game's own state machine alone.
+            if (TryPressButton(popup.skipAllBtn))
+            {
+                dialogSkipPressed = true;
+                return;
+            }
+
+            if (Time.unscaledTime < nextDialogNextTime)
+                return;
+
+            if (TryPressButton(popup.nextBtn))
+                nextDialogNextTime = Time.unscaledTime + 0.5f;
+        }
+
+        private void HandleDialogPopup2(DialogPopup2 popup)
+        {
+            int id = popup.GetInstanceID();
+
+            if (id != handledDialog2Id)
+            {
+                handledDialog2Id = id;
+                dialog2SkipPressed = false;
+                dialog2OpenedAt = Time.unscaledTime;
+            }
+
+            if (!IsDialogStageReady(popup.openCloseCS) && Time.unscaledTime - dialog2OpenedAt < 1.5f)
+                return;
+
+            if (dialog2SkipPressed)
+                return;
+
+            if (popup.isSkipClicked)
+            {
+                dialog2SkipPressed = true;
+                return;
+            }
+
+            if (TryPressButton(popup.skipAllBtn))
+            {
+                dialog2SkipPressed = true;
+                return;
+            }
+
+            if (Time.unscaledTime < nextDialogNextTime)
+                return;
+
+            if (TryPressButton(popup.nextBtn))
+                nextDialogNextTime = Time.unscaledTime + 0.5f;
+        }
+
+        private static bool IsDialogStageReady(Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> cs)
+        {
+            if (cs == null)
+                return true;
+
+            Il2CppSystem.Threading.Tasks.Task task = cs.Task;
+            return task == null || task.IsCompleted;
         }
 
         private static bool TryPressButton(Button button)
