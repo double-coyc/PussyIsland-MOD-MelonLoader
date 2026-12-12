@@ -1,4 +1,4 @@
-﻿# Build output
+# Build output
 ModSource/bin/
 ModSource/obj/
 
@@ -13,3 +13,6 @@ Decompiled/
 
 # Release DLL is published on GitHub Releases
 Releases/
+
+# Local tools and scratch space (kept off C:)
+_work/

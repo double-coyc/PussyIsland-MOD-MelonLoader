@@ -122,6 +122,27 @@
 - SHA-256 опубликованного DLL: `7B181DB4DD88D55A0A653971E76D4C674F92E807891ACC9F5610B5649245E6B7` (сверено по `digest` API и скачиванием).
 - README обновлён: шесть тумблеров, раздел «Мгновенное раскрытие (Instant reveal)».
 
+## Версия 1.7.0 — автоскип диалогов
+
+### Что добавлено
+- Тумблер **Auto-skip dialogs** (седьмая кнопка оверлея), по умолчанию включён; высота окна 295 px.
+- `TryAutoSkipDialogs()` вызывается из `OnUpdate` с шагом 0.2 с (`nextDialogScanTime`).
+- История: `SkipStoryChat()` находит активный `ChatPanel`, ставит `ChatPanel.printAnimDelaySec = 0` (статическое свойство интеропа), затем `TryClickAnswer()` перебирает `chat.answerPanels`, находит первую видимую и `interactable` панель и вызывает `AnswerPanel.OnClicked()`. Между нажатиями пауза 0.4 с (`nextAnswerClickTime`), чтобы не проскочить два узла сюжета.
+- Если панели ответов не показаны, а `ChatPanel.printPreview` активен — вызывается `ChatPanel.PreviewOrSkipProcess()` (аналог тапа по чату).
+- Диалоговые попапы: `SkipDialogPopups()` берёт `DialogPopup` и `DialogPopup2`, ставит `msgAnimDelaySec` / `msgDelaySec` в `0`, затем `TryPressButton(popup.skipAllBtn)`, при отсутствии — `nextBtn`. Кнопка нажимается только если объект активен и `interactable`.
+- `isSkipClicked` не блокирует `nextBtn`, чтобы диалог не завис после «Пропустить всё».
+- Диалоги только с кнопкой закрытия не трогаются.
+
+### Проверки
+- Release-сборка: 0 ошибок, 0 предупреждений.
+- Mono.Cecil: `TryAutoSkipDialogs` 5 вызовов, `SkipStoryChat` 10, `TryClickAnswer` 12, `SkipDialogPopups` 22, `OnGUI` 59, `OnUpdate` 20 — заглушек 0.
+- Особенности API: `ChatPanel.printAnimDelaySec`, `DialogPopup.msgAnimDelaySec`, `DialogPopup2.msgDelaySec` — статические свойства в интеропе, обращение через имя типа (CS0176, если через экземпляр). `DialogPopup2.nextBtnStub` — массив `TextMeshProUGUI`, не кнопок, поэтому не используется.
+
+### Репозиторий (1.7.0)
+- Коммит `7ba378c` в `main`, тег `v1.7.0`.
+- GitHub Release `v1.7.0` (id `479451884`), ассет `AutoMerge.dll` (20 480 байт), digest `sha256:ad1a39a4aa012ca492a598bdab8bc849d63c1de7b2a2ae242c42c81c4a3c2ef8`.
+- README обновлён: семь тумблеров, раздел «Автоскип диалогов».
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -136,3 +157,4 @@
 - [x] Auto-Claim: авто-получение наград с ускорением анимации
 - [x] Версия 1.6.0, Release `v1.6.0`, README обновлён
 - [x] Instant reveal: пропуск анимации открытия, Release `v1.6.1`
+- [x] Auto-skip dialogs: история и диалоговые попапы, Release `v1.7.0`
