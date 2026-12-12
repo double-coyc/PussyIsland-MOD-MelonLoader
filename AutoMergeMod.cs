@@ -17,7 +17,7 @@ using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.5", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.6", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -195,7 +195,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.5");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.6");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -1456,6 +1456,16 @@ namespace AutoMergePlugin
             if (cachedBoard == null || !cachedBoard.isActiveAndEnabled)
                 return false;
 
+            // When the board has no free cell, opening a chest just shows
+            // "Board is full" and wastes a charge. Merge/collect first.
+            if (!HasFreeBoardSlot())
+            {
+                chestTargetView = null;
+                chestTargetTaps = 0;
+                chestTargetDeadline = 0f;
+                return false;
+            }
+
             nextChestTime = Time.unscaledTime + ChestAttemptInterval;
 
             try
@@ -1515,6 +1525,37 @@ namespace AutoMergePlugin
             {
                 MelonLogger.Warning("[AutoMerge] Chest open error: " + ex.GetType().Name + ": " + ex.Message);
                 ReleaseChestTarget();
+            }
+
+            return false;
+        }
+
+        private bool HasFreeBoardSlot()
+        {
+            if (cachedBoard == null)
+                return false;
+
+            try
+            {
+                var slots = cachedBoard.slots;
+                if (slots == null)
+                    return false;
+
+                foreach (var slot in slots)
+                {
+                    if (slot == null || slot.isClosed)
+                        continue;
+
+                    GridItemView view = slot.ItemView;
+                    if (view == null)
+                        return true;
+
+                    if (view.Item == null)
+                        return true;
+                }
+            }
+            catch
+            {
             }
 
             return false;
