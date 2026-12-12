@@ -17,7 +17,7 @@ using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.3", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.5", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -30,6 +30,10 @@ namespace AutoMergePlugin
         private const float InstantRevealTimeScale = 8f;
         private const float InstantRevealMaxSeconds = 2f;
         private const float FastFlyDuration = 0.05f;
+        private const float ChestAttemptInterval = 0.1f;
+        private const float ChestOpenTimeout = 25f;
+        private const int ChestMaxTaps = 60;
+        private const float ChestRetryCooldown = 4f;
 
         // Keeps the periodic state dump out of the release console; set to true
         // while investigating a dialog that does not advance.
@@ -38,21 +42,26 @@ namespace AutoMergePlugin
         private static readonly string[] NextLabels = { "Далее", "Дальше", "Next" };
         private static readonly string[] SkipAllLabels = { "Пропустить всё", "Пропустить все", "Skip all" };
 
-        private bool autoMergeEnabled = false;
-        private bool autoCollectEnabled = false;
+        private bool autoMergeEnabled = true;
+        private bool autoCollectEnabled = true;
         private bool autoBubbleEnabled = true;
+        private bool autoOpenChestsEnabled = true;
         private bool autoClaimEnabled = true;
         private bool instantRevealEnabled = true;
         private bool autoSkipDialogsEnabled = true;
         private bool questProtectionEnabled = true;
 
         private bool overlayVisible = false;
-        private Rect overlayRect = new Rect(16f, 16f, 300f, 295f);
+        private Rect overlayRect = new Rect(16f, 16f, 300f, 325f);
         private bool draggingOverlay = false;
         private Vector2 dragOffset = Vector2.zero;
 
         private float nextActionTime = 0f;
         private float nextBubbleTime = 0f;
+        private float nextChestTime = 0f;
+        private GridItemView chestTargetView = null;
+        private int chestTargetTaps = 0;
+        private float chestTargetDeadline = 0f;
         private float nextQuestRefreshTime = 0f;
         private float nextGuiErrorLogTime = 0f;
         private float nextClaimScanTime = 0f;
@@ -74,6 +83,8 @@ namespace AutoMergePlugin
         private float nextPopupDiagTime = 0f;
         private float nextChatDiagTime = 0f;
         private float nextLabelMissLogTime = 0f;
+        private float nextAnswerEnergyLogTime = 0f;
+        private bool answerWaitingForEnergy = false;
 
         private bool timeScaleBoosted = false;
         private bool revealBoostLocked = false;
@@ -81,6 +92,7 @@ namespace AutoMergePlugin
         private float boostStartedAt = 0f;
 
         private readonly Dictionary<int, float> claimCooldowns = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> chestCooldowns = new Dictionary<int, float>();
 
         private BoardManager cachedBoard = null;
         private QuestsService cachedQuests = null;
@@ -118,12 +130,19 @@ namespace AutoMergePlugin
                 return;
             }
 
-            if ((!autoMergeEnabled && !autoCollectEnabled && !autoBubbleEnabled) || Time.unscaledTime < nextActionTime)
+            if ((!autoMergeEnabled && !autoCollectEnabled && !autoBubbleEnabled && !autoOpenChestsEnabled) ||
+                Time.unscaledTime < nextActionTime)
                 return;
 
-            nextActionTime = Time.unscaledTime + 0.45f;
-
             if (!EnsureBoard())
+                return;
+
+            // Chests (and similar tap-to-drain items) can be clicked quickly,
+            // so they get a much shorter rhythm than merge/collect actions.
+            bool chestTapped = autoOpenChestsEnabled && TryOpenOneChest();
+            nextActionTime = Time.unscaledTime + (chestTapped ? 0.12f : 0.45f);
+
+            if (chestTapped)
                 return;
 
             if (autoBubbleEnabled && TryUnlockOneBubble())
@@ -176,7 +195,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.3");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.5");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -192,6 +211,10 @@ namespace AutoMergePlugin
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Bubble: " + (autoBubbleEnabled ? "ON" : "OFF")))
                     autoBubbleEnabled = !autoBubbleEnabled;
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Open chests: " + (autoOpenChestsEnabled ? "ON" : "OFF")))
+                    autoOpenChestsEnabled = !autoOpenChestsEnabled;
                 y += 30f;
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Claim: " + (autoClaimEnabled ? "ON" : "OFF")))
@@ -552,7 +575,11 @@ namespace AutoMergePlugin
 
                     text += " #" + i + "(act=" + chat.gameObject.activeInHierarchy +
                         " prev=" + (preview != null && preview.activeInHierarchy) +
-                        " ans=" + answers + ")";
+                        " ans=" + answers +
+                        " has=" + SafeBool(delegate { return chat.chatHasMessage; }) +
+                        " lastChar=" + SafeBool(delegate { return chat.lastMessageWasChar; }) +
+                        " block=" + (SafeObject(delegate { return chat.answerBlock; }) != null) +
+                        " energy=" + SafeEnergy(chat) + ")";
                 }
 
                 MelonLogger.Msg("[AutoMerge] chat: " + text);
@@ -560,6 +587,47 @@ namespace AutoMergePlugin
             catch (Exception ex)
             {
                 LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private static bool SafeBool(Func<bool> getter)
+        {
+            try
+            {
+                return getter();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static object SafeObject(Func<object> getter)
+        {
+            try
+            {
+                return getter();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string SafeEnergy(ChatPanel chat)
+        {
+            try
+            {
+                Player player = chat.player;
+                if (player == null)
+                    return "?";
+
+                EnergyRestoreHandler handler = player.ChatEnergyRestoreHandler;
+                return handler == null ? "?" : handler.Energy.ToString();
+            }
+            catch
+            {
+                return "?";
             }
         }
 
@@ -723,6 +791,35 @@ namespace AutoMergePlugin
             if (panels == null)
                 return false;
 
+            // Answer only when the game is really waiting for it: a message is
+            // on screen, the last printed line is the character's, and the
+            // current block still expects a variant. Pressing answers on an
+            // answered/finished chat used to burn the whole "answers" supply
+            // and pop up "Пополнить запас ответов".
+            if (!IsWaitingForAnswer(chat))
+                return false;
+
+            // Dates spend one "answer" (chat energy) per choice. Without it
+            // the game just opens the refill popup, so keep quiet until the
+            // supply is restored instead of retrying every click.
+            if (!HasAnswerEnergy(chat))
+            {
+                if (!answerWaitingForEnergy || Time.unscaledTime >= nextAnswerEnergyLogTime)
+                {
+                    answerWaitingForEnergy = true;
+                    nextAnswerEnergyLogTime = Time.unscaledTime + 10f;
+                    MelonLogger.Msg("[AutoMerge] answers: 0 left, waiting for restore");
+                }
+
+                return false;
+            }
+
+            if (answerWaitingForEnergy)
+            {
+                answerWaitingForEnergy = false;
+                MelonLogger.Msg("[AutoMerge] answers: restored, resuming");
+            }
+
             int wrong = GetWrongVariant(chat);
             AnswerPanel best = null;
 
@@ -753,6 +850,57 @@ namespace AutoMergePlugin
             MelonLogger.Msg("[AutoMerge] answer: inx=" + best.inx + " wrong=" + wrong + " panels=" + DescribeAnswerPanels(chat));
             best.OnClicked();
             return true;
+        }
+
+        private bool IsWaitingForAnswer(ChatPanel chat)
+        {
+            try
+            {
+                // The chat is idle (she has not sent a message) or the player
+                // has already replied and her next line is still printing.
+                if (!chat.chatHasMessage || !chat.lastMessageWasChar)
+                    return false;
+
+                StoryHandler story = chat.shownStory;
+                if (story != null && story.IsCompleted)
+                    return false;
+
+                // "Try again" / failed date screen: the story is over, do not
+                // answer into it.
+                GameObject resetPanel = chat.resetPanel;
+                if (resetPanel != null && resetPanel.activeInHierarchy)
+                    return false;
+
+                // The game keeps the block that is currently being answered;
+                // it is null between questions.
+                return chat.answerBlock != null;
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+                return false;
+            }
+        }
+
+        private bool HasAnswerEnergy(ChatPanel chat)
+        {
+            try
+            {
+                Player player = chat.player;
+                if (player == null)
+                    return true;
+
+                EnergyRestoreHandler handler = player.ChatEnergyRestoreHandler;
+                if (handler == null)
+                    return true;
+
+                return handler.Energy > 0;
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+                return true;
+            }
         }
 
         private string DescribeAnswerPanels(ChatPanel chat)
@@ -1298,6 +1446,140 @@ namespace AutoMergePlugin
                 MelonLogger.Warning("[AutoMerge] Bubble unlock error: " + ex.GetType().Name + ": " + ex.Message);
             }
             return false;
+        }
+
+        private bool TryOpenOneChest()
+        {
+            if (Time.unscaledTime < nextChestTime)
+                return false;
+
+            if (cachedBoard == null || !cachedBoard.isActiveAndEnabled)
+                return false;
+
+            nextChestTime = Time.unscaledTime + ChestAttemptInterval;
+
+            try
+            {
+                // The game needs two taps on a chest: the first one selects it,
+                // the second one actually opens it. Keep tapping the same chest
+                // until its charges are gone, then move to the next one.
+                if (chestTargetView != null && chestTargetTaps < ChestMaxTaps &&
+                    Time.unscaledTime < chestTargetDeadline && IsChestView(chestTargetView))
+                {
+                    if (TryTapChest(chestTargetView, "repeat"))
+                    {
+                        chestTargetTaps++;
+                        return true;
+                    }
+                }
+                else
+                {
+                    ReleaseChestTarget();
+                }
+
+                var slots = cachedBoard.slots;
+                if (slots == null)
+                    return false;
+
+                if (chestCooldowns.Count > 256)
+                    chestCooldowns.Clear();
+
+                foreach (var slot in slots)
+                {
+                    if (slot == null) continue;
+
+                    GridItemView view = slot.ItemView;
+                    if (view == null) continue;
+
+                    Item item = view.Item;
+                    if (item == null || item.ItemType != MergeItemType.Chest) continue;
+                    if (item.IsWrappedBoxOrWeb) continue;
+
+                    int id = view.GetInstanceID();
+                    float until;
+                    if (chestCooldowns.TryGetValue(id, out until) && Time.unscaledTime < until)
+                        continue;
+
+                    chestTargetView = view;
+                    chestTargetTaps = 0;
+                    chestTargetDeadline = Time.unscaledTime + ChestOpenTimeout;
+
+                    if (TryTapChest(view, "start"))
+                    {
+                        chestTargetTaps = 1;
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[AutoMerge] Chest open error: " + ex.GetType().Name + ": " + ex.Message);
+                ReleaseChestTarget();
+            }
+
+            return false;
+        }
+
+        private static bool IsChestView(GridItemView view)
+        {
+            try
+            {
+                if (view == null)
+                    return false;
+
+                Item item = view.Item;
+                return item != null && item.ItemType == MergeItemType.Chest;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool TryTapChest(GridItemView view, string phase)
+        {
+            if (view == null)
+                return false;
+
+            Item item = view.Item;
+            if (item == null || item.ItemType != MergeItemType.Chest)
+                return false;
+
+            // A locked/wrapped chest must be unlocked by the player first.
+            if (item.IsWrappedBoxOrWeb)
+                return false;
+
+            if (!view.isActiveAndEnabled || !view.gameObject.activeInHierarchy)
+                return false;
+
+            if (view.isDragging || view.isReleaseProcess || IsMoveTweenActive(view))
+                return false;
+
+            if (VerboseDiagnostics)
+                MelonLogger.Msg("[AutoMerge] chest tap (" + phase + "): " + item.Id +
+                    " taps=" + (chestTargetTaps + 1));
+
+            // Exactly what a player tap does; the second tap opens the chest.
+            cachedBoard.HandleClick(view);
+            return true;
+        }
+
+        private void ReleaseChestTarget()
+        {
+            if (chestTargetView == null)
+                return;
+
+            try
+            {
+                chestCooldowns[chestTargetView.GetInstanceID()] = Time.unscaledTime + ChestRetryCooldown;
+            }
+            catch
+            {
+            }
+
+            chestTargetView = null;
+            chestTargetTaps = 0;
+            chestTargetDeadline = 0f;
         }
 
         private bool TryMergeOnePair()
