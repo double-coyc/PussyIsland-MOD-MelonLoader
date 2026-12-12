@@ -12,10 +12,11 @@ using Il2CppPussyIsland.Items;
 using Il2CppPussyIsland.Popups;
 using Il2CppPussyIsland.Popups.Chest;
 using Il2CppPussyIsland.Screens.MergeBoard;
+using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.6.1", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.0", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -34,10 +35,11 @@ namespace AutoMergePlugin
         private bool autoBubbleEnabled = true;
         private bool autoClaimEnabled = true;
         private bool instantRevealEnabled = true;
+        private bool autoSkipDialogsEnabled = true;
         private bool questProtectionEnabled = true;
 
         private bool overlayVisible = false;
-        private Rect overlayRect = new Rect(16f, 16f, 300f, 265f);
+        private Rect overlayRect = new Rect(16f, 16f, 300f, 295f);
         private bool draggingOverlay = false;
         private Vector2 dragOffset = Vector2.zero;
 
@@ -47,6 +49,8 @@ namespace AutoMergePlugin
         private float nextGuiErrorLogTime = 0f;
         private float nextClaimScanTime = 0f;
         private float nextRevealScanTime = 0f;
+        private float nextDialogScanTime = 0f;
+        private float nextAnswerClickTime = 0f;
 
         private bool timeScaleBoosted = false;
         private bool revealBoostLocked = false;
@@ -81,6 +85,7 @@ namespace AutoMergePlugin
 
             UpdateGameInputGuard();
             TrySpeedUpRewardReveal();
+            TryAutoSkipDialogs();
             TryAutoClaim();
 
             Mouse mouse = Mouse.current;
@@ -148,7 +153,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.6.1");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.0");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -176,6 +181,10 @@ namespace AutoMergePlugin
                     if (!instantRevealEnabled)
                         RestoreTimeScale();
                 }
+                y += 30f;
+
+                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-skip dialogs: " + (autoSkipDialogsEnabled ? "ON" : "OFF")))
+                    autoSkipDialogsEnabled = !autoSkipDialogsEnabled;
                 y += 30f;
 
                 if (GUI.Button(new Rect(x, y, width, 26f), "Quest protection: " + (questProtectionEnabled ? "ON" : "OFF")))
@@ -383,6 +392,117 @@ namespace AutoMergePlugin
 
             timeScaleBoosted = false;
             Time.timeScale = originalTimeScale;
+        }
+
+        private void TryAutoSkipDialogs()
+        {
+            if (!autoSkipDialogsEnabled)
+                return;
+            if (Time.unscaledTime < nextDialogScanTime)
+                return;
+
+            nextDialogScanTime = Time.unscaledTime + 0.2f;
+
+            try
+            {
+                SkipStoryChat();
+                SkipDialogPopups();
+            }
+            catch (Exception ex)
+            {
+                LogGuiErrorThrottled(ex);
+            }
+        }
+
+        private void SkipStoryChat()
+        {
+            ChatPanel chat = UnityEngine.Object.FindObjectOfType<ChatPanel>();
+            if (chat == null || !chat.isActiveAndEnabled)
+                return;
+
+            if (ChatPanel.printAnimDelaySec > 0f)
+                ChatPanel.printAnimDelaySec = 0f;
+
+            if (TryClickAnswer(chat))
+                return;
+
+            GameObject preview = chat.printPreview;
+            if (preview != null && preview.activeInHierarchy)
+                chat.PreviewOrSkipProcess();
+        }
+
+        private bool TryClickAnswer(ChatPanel chat)
+        {
+            if (Time.unscaledTime < nextAnswerClickTime)
+                return false;
+            var panels = chat.answerPanels;
+            if (panels == null)
+                return false;
+
+            for (int i = 0; i < panels.Length; i++)
+            {
+                AnswerPanel panel = panels[i];
+                if (panel == null || !panel.gameObject.activeInHierarchy)
+                    continue;
+
+                Button button = panel.btn;
+                if (button == null || !button.interactable)
+                    continue;
+
+                nextAnswerClickTime = Time.unscaledTime + 0.4f;
+                panel.OnClicked();
+                return true;
+            }
+
+            return false;
+        }
+
+        private void SkipDialogPopups()
+        {
+            DialogPopup[] popups = UnityEngine.Object.FindObjectsOfType<DialogPopup>();
+            if (popups != null)
+            {
+                foreach (DialogPopup popup in popups)
+                {
+                    if (popup == null || !popup.isActiveAndEnabled)
+                        continue;
+
+                    if (DialogPopup.msgAnimDelaySec > 0f)
+                        DialogPopup.msgAnimDelaySec = 0f;
+
+                    if (!popup.isSkipClicked && TryPressButton(popup.skipAllBtn))
+                        continue;
+
+                    TryPressButton(popup.nextBtn);
+                }
+            }
+
+            DialogPopup2[] popups2 = UnityEngine.Object.FindObjectsOfType<DialogPopup2>();
+            if (popups2 != null)
+            {
+                foreach (DialogPopup2 popup in popups2)
+                {
+                    if (popup == null || !popup.isActiveAndEnabled)
+                        continue;
+
+                    if (DialogPopup2.msgDelaySec > 0f)
+                        DialogPopup2.msgDelaySec = 0f;
+
+                    if (!popup.isSkipClicked && TryPressButton(popup.skipAllBtn))
+                        continue;
+
+                    TryPressButton(popup.nextBtn);
+                }
+            }
+        }
+
+        private static bool TryPressButton(Button button)
+        {
+            if (button == null || !button.isActiveAndEnabled || !button.interactable)
+                return false;
+
+            button.onClick.Invoke();
+            return true;
         }
 
         private void TryAutoClaim()
