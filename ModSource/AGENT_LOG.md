@@ -143,6 +143,33 @@
 - GitHub Release `v1.7.0` (id `479451884`), ассет `AutoMerge.dll` (20 480 байт), digest `sha256:ad1a39a4aa012ca492a598bdab8bc849d63c1de7b2a2ae242c42c81c4a3c2ef8`.
 - README обновлён: семь тумблеров, раздел «Автоскип диалогов».
 
+## Версия 1.7.1 — хотфикс автоскипа
+
+### Симптом
+Игра падала с системной ошибкой `Exception Processing Message 0xc0000005 - Unexpected parameters`. В журнале Windows (Application, 12.12.2026 15:26:24) — событие `.NET Runtime` id 1023: процесс `PussyIsland.exe` завершён из-за внутренней ошибки рантайма, exit code `c0000005`. Падение случилось в конце прохождения здания: в `Player.log` последние строки — `[Completion] rewards shown` → `[Completion] stageCompletion shown` → `[Completion] show buildingPanelBig`.
+
+### Причина
+В 1.7.0 `SkipDialogPopups()` раз в 0.2 с повторно вызывала `TryPressButton(popup.skipAllBtn)` и `nextBtn` у активных `DialogPopup` / `DialogPopup2`. При завершении уровня попап уже закрывался, а мод продолжал долбить его кнопки — это ломало асинхронный сценарий показа наград/завершения (`ShowAndClose`, `openCloseCS`), что и привело к падению.
+
+### Исправление
+- «Пропустить всё» теперь нажимается **один раз на активацию попапа**; после нажатия мод не трогает диалог (`dialogSkipPressed` / `dialog2SkipPressed`).
+- Перед первым нажатием ожидается завершение анимации открытия: `openCloseCS.Task.IsCompleted` (через `IsDialogStageReady`). Если флаг так и не завершился, через 1.5 с срабатывает защитный таймаут, чтобы диалог не завис.
+- `nextBtn` (если «Пропустить всё» нет) нажимается не чаще раза в 0.5 с (`nextDialogNextTime`).
+- Пока активен буст `Time.timeScale` от Instant reveal, диалоговые попапы не трогаются.
+- Статические задержки (`ChatPanel.printAnimDelaySec`, `DialogPopup.msgAnimDelaySec`, `DialogPopup2.msgDelaySec`) запоминаются при включении и восстанавливаются при выключении тумблера и в `OnDeinitializeMelon`.
+- История (`ChatPanel`) осталась без изменений: `AnswerPanel.OnClicked()` раз в 0.4 с + `PreviewOrSkipProcess()`.
+
+### Проверки
+- Release-сборка: 0 ошибок, 0 предупреждений.
+- Mono.Cecil: `TryAutoSkipDialogs` 7 вызовов, `ApplyFastDialogDelays` 9, `RestoreDialogDelays` 4, `SkipStoryChat` 8, `TryClickAnswer` 12, `SkipDialogPopups` 8, `HandleDialogPopup` 12, `HandleDialogPopup2` 12, `IsDialogStageReady` 2, `OnGUI` 59, `OnUpdate` 20 — заглушек 0.
+- Падение вживую не воспроизводилось: для окончательной проверки нужен игровой прогон с завершением здания.
+
+### Репозиторий (1.7.1)
+- Версия в `MelonInfo` и заголовке оверлея — `1.7.1`.
+- Коммит `01b8e77` в `main`, тег `v1.7.1`.
+- GitHub Release `v1.7.1` (id `479465441`), ассет `AutoMerge.dll` (21 504 байта), digest `sha256:77c7cf2bfe42cced1789b3247e580ca860bb9163980fbfdedd0d67e10692a99f` (скачан и сверен).
+- README (локальный и плоский) обновлён; DLL установлен в `Mods`.
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -158,3 +185,4 @@
 - [x] Версия 1.6.0, Release `v1.6.0`, README обновлён
 - [x] Instant reveal: пропуск анимации открытия, Release `v1.6.1`
 - [x] Auto-skip dialogs: история и диалоговые попапы, Release `v1.7.0`
+- [x] Хотфикс автоскипа (краш `0xc0000005` при завершении здания), Release `v1.7.1`
