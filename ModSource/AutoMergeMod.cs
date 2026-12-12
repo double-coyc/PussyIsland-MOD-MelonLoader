@@ -16,7 +16,7 @@ using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.1", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.2", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
@@ -60,11 +60,6 @@ namespace AutoMergePlugin
         private bool dialog2SkipPressed = false;
         private float dialog2OpenedAt = 0f;
 
-        private bool dialogDelaysCaptured = false;
-        private float originalChatPrintDelay = 0f;
-        private float originalDialogMsgDelay = 0f;
-        private float originalDialog2MsgDelay = 0f;
-
         private bool timeScaleBoosted = false;
         private bool revealBoostLocked = false;
         private float originalTimeScale = 1f;
@@ -88,7 +83,6 @@ namespace AutoMergePlugin
         public override void OnDeinitializeMelon()
         {
             RestoreTimeScale();
-            RestoreDialogDelays();
         }
 
         public override void OnUpdate()
@@ -167,7 +161,7 @@ namespace AutoMergePlugin
                 if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
                     nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
 
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.1");
+                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.2");
 
                 float x = overlayRect.x + 8f;
                 float width = overlayRect.width - 16f;
@@ -412,7 +406,6 @@ namespace AutoMergePlugin
         {
             if (!autoSkipDialogsEnabled)
             {
-                RestoreDialogDelays();
                 handledDialogId = 0;
                 handledDialog2Id = 0;
                 dialogSkipPressed = false;
@@ -427,46 +420,8 @@ namespace AutoMergePlugin
 
             try
             {
-                ApplyFastDialogDelays();
                 SkipStoryChat();
                 SkipDialogPopups();
-            }
-            catch (Exception ex)
-            {
-                LogGuiErrorThrottled(ex);
-            }
-        }
-
-        private void ApplyFastDialogDelays()
-        {
-            if (!dialogDelaysCaptured)
-            {
-                originalChatPrintDelay = ChatPanel.printAnimDelaySec;
-                originalDialogMsgDelay = DialogPopup.msgAnimDelaySec;
-                originalDialog2MsgDelay = DialogPopup2.msgDelaySec;
-                dialogDelaysCaptured = true;
-            }
-
-            if (ChatPanel.printAnimDelaySec > 0f)
-                ChatPanel.printAnimDelaySec = 0f;
-            if (DialogPopup.msgAnimDelaySec > 0f)
-                DialogPopup.msgAnimDelaySec = 0f;
-            if (DialogPopup2.msgDelaySec > 0f)
-                DialogPopup2.msgDelaySec = 0f;
-        }
-
-        private void RestoreDialogDelays()
-        {
-            if (!dialogDelaysCaptured)
-                return;
-
-            dialogDelaysCaptured = false;
-
-            try
-            {
-                ChatPanel.printAnimDelaySec = originalChatPrintDelay;
-                DialogPopup.msgAnimDelaySec = originalDialogMsgDelay;
-                DialogPopup2.msgDelaySec = originalDialog2MsgDelay;
             }
             catch (Exception ex)
             {

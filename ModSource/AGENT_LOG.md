@@ -151,6 +151,8 @@
 ### Причина
 В 1.7.0 `SkipDialogPopups()` раз в 0.2 с повторно вызывала `TryPressButton(popup.skipAllBtn)` и `nextBtn` у активных `DialogPopup` / `DialogPopup2`. При завершении уровня попап уже закрывался, а мод продолжал долбить его кнопки — это ломало асинхронный сценарий показа наград/завершения (`ShowAndClose`, `openCloseCS`), что и привело к падению.
 
+> **Уточнение от 12.12.2026:** эта гипотеза оказалась неверной. Реальная причина — запись статических полей игры через Il2CppInterop; подробности в разделе «Версия 1.7.2». Изменения 1.7.1 (однократное нажатие, ожидание `openCloseCS`) оставлены, потому что они полезны сами по себе.
+
 ### Исправление
 - «Пропустить всё» теперь нажимается **один раз на активацию попапа**; после нажатия мод не трогает диалог (`dialogSkipPressed` / `dialog2SkipPressed`).
 - Перед первым нажатием ожидается завершение анимации открытия: `openCloseCS.Task.IsCompleted` (через `IsDialogStageReady`). Если флаг так и не завершился, через 1.5 с срабатывает защитный таймаут, чтобы диалог не завис.
@@ -170,6 +172,34 @@
 - GitHub Release `v1.7.1` (id `479465441`), ассет `AutoMerge.dll` (21 504 байта), digest `sha256:77c7cf2bfe42cced1789b3247e580ca860bb9163980fbfdedd0d67e10692a99f` (скачан и сверен).
 - README (локальный и плоский) обновлён; DLL установлен в `Mods`.
 
+## Версия 1.7.2 — реальная причина крэша
+
+### Симптом
+После обновления игры Steam (12.12.2026, 15:20–15:22, build 27321008, 88 файлов) игра падала уже при загрузке: `Exception Processing Message 0xc0000005 - Unexpected parameters`. В журнале Windows — `.NET Runtime` id 1023, exit code `c0000005`, CoreCLR 6.0.36, одинаковый IP. Сессия 1.7.1 умирала через ~7 с после старта, `Player.log` обрывался на инициализации Balancy, процесс оставался висеть с 0% CPU.
+
+### Диагностика
+- Зависший процесс (`PussyIsland.exe`, PID 13068) снят полным дампом через `MiniDumpWriteDump` (1,03 ГБ) — дамп писать только на `D:`.
+- `dotnet-dump analyze` → `clrthreads` / `clrstack -a`: главный поток находился в `AutoMergeMod.ApplyFastDialogDelays()` → `ChatPanel.set_printAnimDelaySec(0)` → `Il2CppInterop.Runtime.IL2CPP.il2cpp_field_static_set_value()`, на потоке `System.ExecutionEngineException` (HRESULT `0x80131506`).
+- Итог: запись статических полей `ChatPanel.printAnimDelaySec`, `DialogPopup.msgAnimDelaySec`, `DialogPopup2.msgDelaySec` через Il2CppInterop после обновления игры валит рантайм. Это же объясняет крэш 1.7.0 при завершении здания (первое обращение к этим полям) — гипотеза про «повторные клики» была неверной.
+
+### Исправление
+- Удалены `ApplyFastDialogDelays()`, `RestoreDialogDelays()`, поля `dialogDelaysCaptured` / `originalChatPrintDelay` / `originalDialogMsgDelay` / `originalDialog2MsgDelay` и все обращения к статическим полям задержек.
+- Автоскип сохранён: ответы в истории (`AnswerPanel.OnClicked()`), `PreviewOrSkipProcess()` при видимом «Далее >>», однократное нажатие «Пропустить всё» в попапах с ожиданием `openCloseCS`, «Далее» не чаще 0.5 с.
+- Плата за стабильность: текст печатается с обычной скоростью, но реплики листаются автоматически.
+
+### Проверки
+- Release-сборка: 0 ошибок, 0 предупреждений; в DLL нет строк `DelaySec` (Cecil `strings`), то есть статические поля больше не используются.
+- Mono.Cecil: `TryAutoSkipDialogs` 5 вызовов, `SkipStoryChat` 8, `TryClickAnswer` 12, `SkipDialogPopups` 8, `HandleDialogPopup` 12, `HandleDialogPopup2` 12, `IsDialogStageReady` 2, `TryPressButton` 5, `OnGUI` 59, `OnUpdate` 20 — заглушек 0.
+- Живой запуск: игра загрузилась, оверлей `1.7.2`, сюжетный диалог идёт, событий 1023 нет, выход штатный (`Preferences Saved!`).
+- Отдельно: сборочный инструмент `ceciltest` один раз уронил сам себя (неверные аргументы) и оставил дамп на `C:`; дамп удалён, каталог `%TEMP%\opencode` пуст.
+
+### Репозиторий (1.7.2)
+- Версия в `MelonInfo` и заголовке оверлея — `1.7.2`.
+- Коммит `685b649` в `main`, тег `v1.7.2`.
+- GitHub Release `v1.7.2` (id `479481714`), ассет `AutoMerge.dll` (20 992 байта), digest `sha256:02d7e96da7aa239015ccc051ba84f57cbbde1263f15162f2a5cb32b3b920dc3f` (скачан и сверен).
+- README (локальный и плоский) обновлён: убрано обещание мгновенной печати, добавлен раздел про причину `0xc0000005`.
+- DLL установлен в `Mods`, локальный `Releases/AutoMerge.dll` совпадает с релизом.
+
 ## Статус
 - [x] Debug-код удалён
 - [x] Горячие клавиши режимов удалены
@@ -186,3 +216,4 @@
 - [x] Instant reveal: пропуск анимации открытия, Release `v1.6.1`
 - [x] Auto-skip dialogs: история и диалоговые попапы, Release `v1.7.0`
 - [x] Хотфикс автоскипа (краш `0xc0000005` при завершении здания), Release `v1.7.1`
+- [x] Убраны записи статических полей игры (реальная причина `0xc0000005`), Release `v1.7.2`
