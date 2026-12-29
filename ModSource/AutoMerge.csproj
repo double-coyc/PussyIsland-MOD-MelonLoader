@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>UltimatePIMOD</AssemblyName>
+    <RootNamespace>AutoMergePlugin</RootNamespace>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <!-- Path to the game. Override with: dotnet build -p:GameDir="D:\path\to\game" -->
@@ -10,13 +12,22 @@
   <ItemGroup>
     <Reference Include="$(GameDir)\MelonLoader\net6\MelonLoader.dll" />
     <Reference Include="$(GameDir)\MelonLoader\net6\Il2CppInterop.Runtime.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\net6\0Harmony.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\net6\Il2CppInterop.HarmonySupport.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Assembly-CSharp.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Il2CppBalancy.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Il2Cppmscorlib.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Il2CppSystem.Core.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.CoreModule.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.TextRenderingModule.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Unity.InputSystem.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.IMGUIModule.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.ImageConversionModule.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\UnityEngine.UI.dll" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Unity.TextMeshPro.dll" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\Il2CppDOTween.dll" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\ui_cache.dat" LogicalName="AutoMergePlugin.Assets.ui_cache.dat" />
   </ItemGroup>
 </Project>

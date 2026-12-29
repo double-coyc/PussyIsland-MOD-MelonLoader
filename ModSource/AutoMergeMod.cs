@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Reflection;
 using MelonLoader;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
 using UnityEngine.UI;
 using Il2CppBalancy.Models;
 using Il2CppPussyIsland;
@@ -12,19 +14,20 @@ using Il2CppPussyIsland.Core.ServerData;
 using Il2CppPussyIsland.Items;
 using Il2CppPussyIsland.Popups;
 using Il2CppPussyIsland.Popups.Chest;
+using Il2CppPussyIsland.Screens.Main;
 using Il2CppPussyIsland.Screens.MergeBoard;
 using Il2CppPussyIsland.Screens.Story;
 using Il2CppPussyIsland.Services;
+using Il2CppPussyIsland.World;
 using Il2CppTMPro;
 
-[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "Pussy Island AutoMerge", "1.7.6", "Custom")]
+[assembly: MelonInfo(typeof(AutoMergePlugin.AutoMergeMod), "UltimatePIMOD", "2.0.0", "Custom")]
 [assembly: MelonGame("Bulkagames", "PussyIsland")]
 
 namespace AutoMergePlugin
 {
-    public class AutoMergeMod : MelonMod
+    public partial class AutoMergeMod : MelonMod
     {
-        private const int CrystalSafeThreshold = 150;
         private const float QuestRefreshInterval = 3f;
         private const float BubbleAttemptInterval = 0.7f;
         private const float InstantRevealTimeScale = 8f;
@@ -42,17 +45,9 @@ namespace AutoMergePlugin
         private static readonly string[] NextLabels = { "Далее", "Дальше", "Next" };
         private static readonly string[] SkipAllLabels = { "Пропустить всё", "Пропустить все", "Skip all" };
 
-        private bool autoMergeEnabled = true;
-        private bool autoCollectEnabled = true;
-        private bool autoBubbleEnabled = true;
-        private bool autoOpenChestsEnabled = true;
-        private bool autoClaimEnabled = true;
-        private bool instantRevealEnabled = true;
-        private bool autoSkipDialogsEnabled = true;
-        private bool questProtectionEnabled = true;
-
         private bool overlayVisible = false;
-        private Rect overlayRect = new Rect(16f, 16f, 300f, 325f);
+        private bool overlayEverShown = false;
+        private Rect overlayRect = new Rect(16f, 16f, 480f, 76f);
         private bool draggingOverlay = false;
         private Vector2 dragOffset = Vector2.zero;
 
@@ -69,6 +64,7 @@ namespace AutoMergePlugin
         private float nextDialogScanTime = 0f;
         private float nextAnswerClickTime = 0f;
         private float nextDialogNextTime = 0f;
+        private float nextAnimationForceTime = 0f;
 
         private int handledDialogId = 0;
         private bool dialogSkipPressed = false;
@@ -80,6 +76,7 @@ namespace AutoMergePlugin
         private float dialog2OpenedAt = 0f;
         private bool previewLogPending = true;
         private float nextPreviewActionTime = 0f;
+        private float nextStoryLabelScanTime = 0f;
         private float nextPopupDiagTime = 0f;
         private float nextChatDiagTime = 0f;
         private float nextLabelMissLogTime = 0f;
@@ -99,7 +96,16 @@ namespace AutoMergePlugin
 
         private CameraMoveStandalone cachedCameraMove = null;
         private BoardDragManager cachedBoardDrag = null;
+        private CameraMove cachedCameraMoveMap = null;
+        private ZoomHandler cachedZoomHandler = null;
         private bool gameInputSuppressed = false;
+        private readonly List<InputAction> suppressedInputActions = new List<InputAction>();
+        private EventSystem suppressedEventSystem = null;
+        private bool savedEventSystemEnabled = false;
+        private bool savedCameraMoveEnabled = false;
+        private bool savedBoardDragEnabled = false;
+        private bool savedCameraMoveMapEnabled = false;
+        private bool savedZoomHandlerEnabled = false;
 
         private readonly Dictionary<string, int> questNeedCounts = new Dictionary<string, int>();
         private readonly HashSet<string> questProtectedIds = new HashSet<string>();
@@ -107,19 +113,54 @@ namespace AutoMergePlugin
         private static readonly PropertyInfo MoveTweenProp =
             typeof(GridItemView).GetProperty("moveTween", BindingFlags.Instance | BindingFlags.Public);
 
+        public override void OnInitializeMelon()
+        {
+            InitializeSettings();
+            InitializeHarmonyCheats();
+            ApplyActiveSettings(false);
+        }
+
         public override void OnDeinitializeMelon()
         {
             RestoreTimeScale();
+            if (gameInputSuppressed)
+            {
+                gameInputSuppressed = false;
+                ReleaseGameInput();
+            }
+            try
+            {
+                SyncUiFieldsToDraft();
+                SaveDraftSettingsToDisk();
+            }
+            catch
+            {
+            }
+            UnpatchHarmonyCheats();
         }
 
         public override void OnUpdate()
         {
+            UpdateSettingsWatcher();
+
             Keyboard keyboard = Keyboard.current;
             if (keyboard != null && keyboard.f8Key.wasPressedThisFrame)
+            {
                 overlayVisible = !overlayVisible;
+                SyncUiFieldsToDraft();
+            }
 
+            UpdateEasterEggState();
             UpdateGameInputGuard();
+
+            // Autonomous features that do not touch the merge board.
+            TryAutoClaimQuests();
+            TryAutoUpgradeCards();
+            TryAutoUpgradeBuildings();
+            TryMaintainResources();
             TrySpeedUpRewardReveal();
+            TryDisableAnimations();
+            TryAutoCloseOfferPopups();
             TryAutoSkipDialogs();
             TryAutoClaim();
 
@@ -130,7 +171,14 @@ namespace AutoMergePlugin
                 return;
             }
 
-            if ((!autoMergeEnabled && !autoCollectEnabled && !autoBubbleEnabled && !autoOpenChestsEnabled) ||
+            // Board / inventory automation.
+            if (EnsureBoard())
+            {
+                if (TryRunInventoryAutomation())
+                    nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + ScaledDelay(0.1f, 0.05f));
+            }
+
+            if ((!settings.autoMerge && !settings.autoCollect && !settings.autoBubble && !settings.autoOpenChests) ||
                 Time.unscaledTime < nextActionTime)
                 return;
 
@@ -139,19 +187,19 @@ namespace AutoMergePlugin
 
             // Chests (and similar tap-to-drain items) can be clicked quickly,
             // so they get a much shorter rhythm than merge/collect actions.
-            bool chestTapped = autoOpenChestsEnabled && TryOpenOneChest();
-            nextActionTime = Time.unscaledTime + (chestTapped ? 0.12f : 0.45f);
+            bool chestTapped = settings.autoOpenChests && TryOpenOneChest();
+            nextActionTime = Time.unscaledTime + (chestTapped ? ScaledDelay(0.12f, 0.05f) : ScaledDelay(0.45f, 0.05f));
 
             if (chestTapped)
                 return;
 
-            if (autoBubbleEnabled && TryUnlockOneBubble())
+            if (settings.autoBubble && TryUnlockOneBubble())
                 return;
 
-            if (autoMergeEnabled && TryMergeOnePair())
+            if (settings.autoMerge && TryMergeOnePair())
                 return;
 
-            if (autoCollectEnabled)
+            if (settings.autoCollect)
                 TryCollectOneResource();
         }
 
@@ -159,88 +207,10 @@ namespace AutoMergePlugin
         {
             try
             {
-                if (!overlayVisible)
-                    return;
+                if (overlayVisible)
+                    DrawOverlay();
 
-                Mouse mouse = Mouse.current;
-                bool hasMouse = mouse != null;
-                Vector2 guiMouse = Vector2.zero;
-
-                if (hasMouse)
-                {
-                    Vector2 pointer = mouse.position.ReadValue();
-                    guiMouse = new Vector2(pointer.x, Screen.height - pointer.y);
-                }
-
-                bool pressed = hasMouse && mouse.leftButton.wasPressedThisFrame;
-                bool held = hasMouse && mouse.leftButton.isPressed;
-                bool released = hasMouse && mouse.leftButton.wasReleasedThisFrame;
-
-                Rect titleRect = new Rect(overlayRect.x, overlayRect.y, overlayRect.width, 22f);
-
-                if (pressed && titleRect.Contains(guiMouse))
-                {
-                    draggingOverlay = true;
-                    dragOffset = guiMouse - new Vector2(overlayRect.x, overlayRect.y);
-                }
-                else if (draggingOverlay && held)
-                {
-                    overlayRect.x = guiMouse.x - dragOffset.x;
-                    overlayRect.y = guiMouse.y - dragOffset.y;
-                }
-
-                if (released || !held)
-                    draggingOverlay = false;
-
-                if (hasMouse && overlayRect.Contains(guiMouse) && (pressed || held || released))
-                    nextActionTime = Math.Max(nextActionTime, Time.unscaledTime + 0.5f);
-
-                GUI.Box(overlayRect, "Pussy Island AutoMerge 1.7.6");
-
-                float x = overlayRect.x + 8f;
-                float width = overlayRect.width - 16f;
-                float y = overlayRect.y + 26f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Merge: " + (autoMergeEnabled ? "ON" : "OFF")))
-                    autoMergeEnabled = !autoMergeEnabled;
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Collect: " + (autoCollectEnabled ? "ON" : "OFF")))
-                    autoCollectEnabled = !autoCollectEnabled;
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Bubble: " + (autoBubbleEnabled ? "ON" : "OFF")))
-                    autoBubbleEnabled = !autoBubbleEnabled;
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Open chests: " + (autoOpenChestsEnabled ? "ON" : "OFF")))
-                    autoOpenChestsEnabled = !autoOpenChestsEnabled;
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-Claim: " + (autoClaimEnabled ? "ON" : "OFF")))
-                    autoClaimEnabled = !autoClaimEnabled;
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Instant reveal: " + (instantRevealEnabled ? "ON" : "OFF")))
-                {
-                    instantRevealEnabled = !instantRevealEnabled;
-                    if (!instantRevealEnabled)
-                        RestoreTimeScale();
-                }
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Auto-skip dialogs: " + (autoSkipDialogsEnabled ? "ON" : "OFF")))
-                    autoSkipDialogsEnabled = !autoSkipDialogsEnabled;
-                y += 30f;
-
-                if (GUI.Button(new Rect(x, y, width, 26f), "Quest protection: " + (questProtectionEnabled ? "ON" : "OFF")))
-                    questProtectionEnabled = !questProtectionEnabled;
-                y += 30f;
-
-                GUI.Label(new Rect(x, y, width, 20f), "Bubble reserve: " + CrystalSafeThreshold + " crystals");
-                y += 20f;
-
-                GUI.Label(new Rect(x, y, width, 20f), "F8 - show/hide overlay");
+                DrawEasterEggOverlay();
             }
             catch (Exception ex)
             {
@@ -255,21 +225,24 @@ namespace AutoMergePlugin
                 return;
 
             nextGuiErrorLogTime = now + 5f;
-            MelonLogger.Warning("[AutoMerge] GUI error: " + ex.GetType().Name + ": " + ex.Message);
+            MelonLogger.Warning("GUI error: " + ex.GetType().Name + ": " + ex.Message);
         }
 
         private bool IsPointerOverOverlay()
         {
-            if (!overlayVisible)
-                return false;
-
             Mouse mouse = Mouse.current;
             if (mouse == null)
                 return false;
 
             Vector2 pointer = mouse.position.ReadValue();
             Vector2 guiPoint = new Vector2(pointer.x, Screen.height - pointer.y);
-            return overlayRect.Contains(guiPoint);
+            if (easterEggVisible && GetEasterEggScreenRect().Contains(guiPoint))
+                return true;
+
+            if (!overlayVisible)
+                return false;
+
+            return overlayRect.Contains(guiPoint) || activeTooltipRect.Contains(guiPoint);
         }
 
         private bool IsRewardClaimLabel(string label, out int priority)
@@ -333,7 +306,7 @@ namespace AutoMergePlugin
 
         private void TrySpeedUpRewardReveal()
         {
-            if (!instantRevealEnabled)
+            if (!settings.instantReveal)
             {
                 RestoreTimeScale();
                 revealBoostLocked = false;
@@ -343,12 +316,45 @@ namespace AutoMergePlugin
             if (Time.unscaledTime < nextRevealScanTime)
                 return;
 
-            nextRevealScanTime = Time.unscaledTime + 0.1f;
+            nextRevealScanTime = Time.unscaledTime + ScaledDelay(0.4f, 0.2f);
 
             bool animating = false;
 
             try
             {
+                MainScreen[] mainScreens = UnityEngine.Object.FindObjectsOfType<MainScreen>(true);
+                if (mainScreens != null)
+                {
+                    foreach (MainScreen screen in mainScreens)
+                    {
+                        if (screen == null || !screen.gameObject.activeInHierarchy)
+                            continue;
+
+                        if (screen.isCompletion)
+                            animating = true;
+
+                        Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> animCs = screen.comletionOrLevelUpCS;
+                        if (animCs != null)
+                        {
+                            Il2CppSystem.Threading.Tasks.Task animTask = animCs.Task;
+                            if (animTask != null && !animTask.IsCompleted)
+                                animating = true;
+                        }
+                    }
+                }
+
+                CompletionEffectsView[] effects = UnityEngine.Object.FindObjectsOfType<CompletionEffectsView>(true);
+                if (effects != null)
+                {
+                    foreach (CompletionEffectsView effect in effects)
+                    {
+                        if (effect == null)
+                            continue;
+                        if (effect.effectDurationSec > FastFlyDuration)
+                            effect.effectDurationSec = FastFlyDuration;
+                    }
+                }
+
                 ChestAnimator[] chests = UnityEngine.Object.FindObjectsOfType<ChestAnimator>();
                 if (chests != null)
                 {
@@ -442,7 +448,7 @@ namespace AutoMergePlugin
 
         private void TryAutoSkipDialogs()
         {
-            if (!autoSkipDialogsEnabled)
+            if (!settings.autoSkipDialogs)
             {
                 handledDialogId = 0;
                 handledDialog2Id = 0;
@@ -454,7 +460,7 @@ namespace AutoMergePlugin
             if (Time.unscaledTime < nextDialogScanTime)
                 return;
 
-            nextDialogScanTime = Time.unscaledTime + 0.2f;
+            nextDialogScanTime = Time.unscaledTime + ScaledDelay(0.6f, 0.3f);
 
             try
             {
@@ -511,7 +517,7 @@ namespace AutoMergePlugin
                 if (Time.unscaledTime < nextPreviewActionTime)
                     continue;
 
-                nextPreviewActionTime = Time.unscaledTime + 0.3f;
+                nextPreviewActionTime = Time.unscaledTime + ScaledDelay(0.3f, 0.1f);
                 acted = true;
                 AdvanceStoryChat(chat, preview);
             }
@@ -520,11 +526,14 @@ namespace AutoMergePlugin
                 previewLogPending = true;
 
             // Some screens do not expose the "next" hint through printPreview,
-            // so match the label itself as a last resort.
+            // so match the label itself as a last resort. Scanning every
+            // TextMeshProUGUI is expensive, so do it at most once per 0.5 s.
             if (!acted && Time.unscaledTime >= nextPreviewActionTime &&
-                TryPressLabelButton(NextLabels, "story next"))
+                Time.unscaledTime >= nextStoryLabelScanTime)
             {
-                nextPreviewActionTime = Time.unscaledTime + 0.3f;
+                nextStoryLabelScanTime = Time.unscaledTime + 0.5f;
+                if (TryPressLabelButton(NextLabels, "story next"))
+                    nextPreviewActionTime = Time.unscaledTime + ScaledDelay(0.3f, 0.1f);
             }
         }
 
@@ -582,7 +591,7 @@ namespace AutoMergePlugin
                         " energy=" + SafeEnergy(chat) + ")";
                 }
 
-                MelonLogger.Msg("[AutoMerge] chat: " + text);
+                MelonLogger.Msg("chat: " + text);
             }
             catch (Exception ex)
             {
@@ -703,14 +712,14 @@ namespace AutoMergePlugin
                         if (VerboseDiagnostics && Time.unscaledTime >= nextLabelMissLogTime)
                         {
                             nextLabelMissLogTime = Time.unscaledTime + 2f;
-                            MelonLogger.Msg("[AutoMerge] label '" + value + "' without active button (" + source + ")");
+                            MelonLogger.Msg("label '" + value + "' without active button (" + source + ")");
                         }
 
                         continue;
                     }
 
                     button.onClick.Invoke();
-                    MelonLogger.Msg("[AutoMerge] pressed '" + value + "' (" + source + ")");
+                    MelonLogger.Msg("pressed '" + value + "' (" + source + ")");
                     return true;
                 }
             }
@@ -754,7 +763,7 @@ namespace AutoMergePlugin
                     }
                 }
 
-                MelonLogger.Msg("[AutoMerge] story preview: buttons=" + active + names + " wait=" + DescribePreviewWait(chat));
+                MelonLogger.Msg("story preview: buttons=" + active + names + " wait=" + DescribePreviewWait(chat));
             }
             catch (Exception ex)
             {
@@ -808,7 +817,7 @@ namespace AutoMergePlugin
                 {
                     answerWaitingForEnergy = true;
                     nextAnswerEnergyLogTime = Time.unscaledTime + 10f;
-                    MelonLogger.Msg("[AutoMerge] answers: 0 left, waiting for restore");
+                    MelonLogger.Msg("answers: 0 left, waiting for restore");
                 }
 
                 return false;
@@ -817,7 +826,7 @@ namespace AutoMergePlugin
             if (answerWaitingForEnergy)
             {
                 answerWaitingForEnergy = false;
-                MelonLogger.Msg("[AutoMerge] answers: restored, resuming");
+                MelonLogger.Msg("answers: restored, resuming");
             }
 
             int wrong = GetWrongVariant(chat);
@@ -846,8 +855,8 @@ namespace AutoMergePlugin
             if (best == null)
                 return false;
 
-            nextAnswerClickTime = Time.unscaledTime + 0.4f;
-            MelonLogger.Msg("[AutoMerge] answer: inx=" + best.inx + " wrong=" + wrong + " panels=" + DescribeAnswerPanels(chat));
+            nextAnswerClickTime = Time.unscaledTime + ScaledDelay(0.4f, 0.15f);
+            MelonLogger.Msg("answer: inx=" + best.inx + " wrong=" + wrong + " panels=" + DescribeAnswerPanels(chat));
             best.OnClicked();
             return true;
         }
@@ -1038,7 +1047,7 @@ namespace AutoMergePlugin
                 {
                     dialogSkipPressed = true;
                     dialogSkipPressedAt = Time.unscaledTime;
-                    MelonLogger.Msg("[AutoMerge] dialog: pressed skip-all");
+                    MelonLogger.Msg("dialog: pressed skip-all");
                     return;
                 }
             }
@@ -1052,7 +1061,7 @@ namespace AutoMergePlugin
             if (Time.unscaledTime < nextDialogNextTime)
                 return;
 
-            nextDialogNextTime = Time.unscaledTime + 0.4f;
+            nextDialogNextTime = Time.unscaledTime + ScaledDelay(0.4f, 0.15f);
 
             // The visible "Далее >>" is not the nextBtn component (it is often
             // disabled); the game advances from its own handler/click zone.
@@ -1113,7 +1122,7 @@ namespace AutoMergePlugin
                 {
                     dialog2SkipPressed = true;
                     dialog2SkipPressedAt = Time.unscaledTime;
-                    MelonLogger.Msg("[AutoMerge] dialog2: pressed skip-all");
+                    MelonLogger.Msg("dialog2: pressed skip-all");
                     return;
                 }
             }
@@ -1125,7 +1134,7 @@ namespace AutoMergePlugin
             if (Time.unscaledTime < nextDialogNextTime)
                 return;
 
-            nextDialogNextTime = Time.unscaledTime + 0.4f;
+            nextDialogNextTime = Time.unscaledTime + ScaledDelay(0.4f, 0.15f);
 
             // OnNextBtn is exactly what the "Далее >>" tap runs.
             try
@@ -1172,7 +1181,7 @@ namespace AutoMergePlugin
         {
             try
             {
-                string text = "[AutoMerge] " + tag + " id=" + id +
+                string text = "" + tag + " id=" + id +
                     " skip=" + DescribeButton(skip) +
                     " next=" + DescribeButton(next) +
                     " isSkip=" + isSkipClicked;
@@ -1236,12 +1245,12 @@ namespace AutoMergePlugin
 
         private void TryAutoClaim()
         {
-            if (!autoClaimEnabled)
+            if (!settings.autoClaim)
                 return;
             if (Time.unscaledTime < nextClaimScanTime)
                 return;
 
-            nextClaimScanTime = Time.unscaledTime + 0.2f;
+            nextClaimScanTime = Time.unscaledTime + ScaledDelay(0.5f, 0.25f);
 
             try
             {
@@ -1256,6 +1265,17 @@ namespace AutoMergePlugin
                 {
                     if (button == null || !button.isActiveAndEnabled || !button.interactable)
                         continue;
+
+                    // Quest panel buttons are handled separately by the
+                    // "auto claim quests" feature (QuestsPanel.OnCompleteClicked).
+                    try
+                    {
+                        if (button.GetComponentInParent<QuestsPanel>() != null)
+                            continue;
+                    }
+                    catch
+                    {
+                    }
 
                     int priority;
                     if (!IsRewardClaimLabel(GetButtonLabel(button), out priority))
@@ -1275,7 +1295,7 @@ namespace AutoMergePlugin
 
                 if (target != null)
                 {
-                    claimCooldowns[target.GetInstanceID()] = Time.unscaledTime + 0.5f;
+                    claimCooldowns[target.GetInstanceID()] = Time.unscaledTime + ScaledDelay(0.5f, 0.2f);
                     target.onClick.Invoke();
                 }
 
@@ -1290,49 +1310,194 @@ namespace AutoMergePlugin
 
         private void UpdateGameInputGuard()
         {
-            bool shouldSuppress = IsPointerOverOverlay();
+            bool overOverlay = IsPointerOverOverlay();
+            Mouse mouse = Mouse.current;
+            bool pointerHeld = mouse != null &&
+                (mouse.leftButton.isPressed || mouse.rightButton.isPressed || mouse.middleButton.isPressed);
+
+            // Keep suppressing until the pressed button is released, even if the
+            // cursor leaves the overlay while dragging; otherwise the game could
+            // receive a dangling release/cancel.
+            bool shouldSuppress = overOverlay || (gameInputSuppressed && pointerHeld);
             if (shouldSuppress == gameInputSuppressed)
                 return;
 
             gameInputSuppressed = shouldSuppress;
 
+            if (shouldSuppress)
+                SuppressGameInput();
+            else
+                ReleaseGameInput();
+        }
+
+        private void SuppressGameInput()
+        {
+            int disabledActions = 0;
             try
             {
-                if (shouldSuppress)
-                {
-                    if (cachedCameraMove == null)
-                        cachedCameraMove = UnityEngine.Object.FindObjectOfType<CameraMoveStandalone>();
-                    if (cachedCameraMove != null)
-                    {
-                        cachedCameraMove.isMouseDrag = false;
-                        cachedCameraMove.enabled = false;
-                    }
+                suppressedInputActions.Clear();
 
-                    if (cachedBoardDrag == null)
-                        cachedBoardDrag = UnityEngine.Object.FindObjectOfType<BoardDragManager>();
-                    if (cachedBoardDrag != null)
-                    {
-                        cachedBoardDrag.isDrag = false;
-                        cachedBoardDrag.enabled = false;
-                    }
-                }
-                else
+                // Block every active game InputAction (UI clicks, scroll, board
+                // and map click handlers) without touching Mouse.current, which
+                // this overlay itself uses for dragging/resizing.
+                try
                 {
-                    if (cachedCameraMove != null)
+                    Il2CppSystem.Collections.Generic.List<InputAction> enabledActions = InputSystem.ListEnabledActions();
+                    if (enabledActions != null)
                     {
-                        cachedCameraMove.isMouseDrag = false;
-                        cachedCameraMove.enabled = true;
-                    }
-                    if (cachedBoardDrag != null)
-                    {
-                        cachedBoardDrag.isDrag = false;
-                        cachedBoardDrag.enabled = true;
+                        for (int i = 0; i < enabledActions.Count; i++)
+                        {
+                            InputAction action = enabledActions[i];
+                            if (action == null)
+                                continue;
+                            try
+                            {
+                                if (!action.enabled)
+                                    continue;
+                                action.Disable();
+                                suppressedInputActions.Add(action);
+                                disabledActions++;
+                            }
+                            catch
+                            {
+                            }
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    MelonLogger.Warning("Input guard actions error: " + ex.GetType().Name + ": " + ex.Message);
+                }
+
+                // Block uGUI EventSystem as a second layer (buttons, scroll views,
+                // event triggers and raycasts).
+                try
+                {
+                    suppressedEventSystem = EventSystem.current;
+                    savedEventSystemEnabled = false;
+                    if (suppressedEventSystem != null)
+                    {
+                        savedEventSystemEnabled = suppressedEventSystem.enabled;
+                        if (savedEventSystemEnabled)
+                            suppressedEventSystem.enabled = false;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MelonLogger.Warning("Input guard EventSystem error: " + ex.GetType().Name + ": " + ex.Message);
+                }
+
+                // Suspend camera / board / zoom controllers, remember their state.
+                if (cachedCameraMove == null)
+                    cachedCameraMove = UnityEngine.Object.FindObjectOfType<CameraMoveStandalone>();
+                savedCameraMoveEnabled = false;
+                if (cachedCameraMove != null)
+                {
+                    savedCameraMoveEnabled = cachedCameraMove.enabled;
+                    cachedCameraMove.isMouseDrag = false;
+                    cachedCameraMove.enabled = false;
+                }
+
+                if (cachedCameraMoveMap == null)
+                    cachedCameraMoveMap = UnityEngine.Object.FindObjectOfType<CameraMove>();
+                savedCameraMoveMapEnabled = false;
+                if (cachedCameraMoveMap != null)
+                {
+                    savedCameraMoveMapEnabled = cachedCameraMoveMap.enabled;
+                    cachedCameraMoveMap.enabled = false;
+                }
+
+                if (cachedBoardDrag == null)
+                    cachedBoardDrag = UnityEngine.Object.FindObjectOfType<BoardDragManager>();
+                savedBoardDragEnabled = false;
+                if (cachedBoardDrag != null)
+                {
+                    savedBoardDragEnabled = cachedBoardDrag.enabled;
+                    try
+                    {
+                        cachedBoardDrag.TryCancelClick();
+                    }
+                    catch
+                    {
+                    }
+                    cachedBoardDrag.isDrag = false;
+                    cachedBoardDrag.enabled = false;
+                }
+
+                if (cachedZoomHandler == null)
+                    cachedZoomHandler = UnityEngine.Object.FindObjectOfType<ZoomHandler>();
+                savedZoomHandlerEnabled = false;
+                if (cachedZoomHandler != null)
+                {
+                    savedZoomHandlerEnabled = cachedZoomHandler.enabled;
+                    cachedZoomHandler.enabled = false;
+                }
+
+                MelonLogger.Msg("input guard: game input suppressed (actions=" + disabledActions +
+                    " eventSystem=" + (suppressedEventSystem != null) +
+                    " boardDrag=" + (cachedBoardDrag != null) + ")");
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning("[AutoMerge] Input guard error: " + ex.GetType().Name + ": " + ex.Message);
+                MelonLogger.Warning("Input guard error: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private void ReleaseGameInput()
+        {
+            try
+            {
+                for (int i = suppressedInputActions.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        InputAction action = suppressedInputActions[i];
+                        if (action != null && !action.enabled)
+                            action.Enable();
+                    }
+                    catch
+                    {
+                    }
+                }
+                suppressedInputActions.Clear();
+
+                if (suppressedEventSystem != null)
+                {
+                    try
+                    {
+                        BaseInputModule module = suppressedEventSystem.currentInputModule;
+                        InputSystemUIInputModule uiModule = module as InputSystemUIInputModule;
+                        if (uiModule != null)
+                            uiModule.ResetPointers();
+                    }
+                    catch
+                    {
+                    }
+                    if (savedEventSystemEnabled && !suppressedEventSystem.enabled)
+                        suppressedEventSystem.enabled = true;
+                    suppressedEventSystem = null;
+                }
+
+                if (cachedCameraMove != null)
+                {
+                    cachedCameraMove.isMouseDrag = false;
+                    cachedCameraMove.enabled = savedCameraMoveEnabled;
+                }
+                if (cachedCameraMoveMap != null)
+                    cachedCameraMoveMap.enabled = savedCameraMoveMapEnabled;
+                if (cachedBoardDrag != null)
+                {
+                    cachedBoardDrag.isDrag = false;
+                    cachedBoardDrag.enabled = savedBoardDragEnabled;
+                }
+                if (cachedZoomHandler != null)
+                    cachedZoomHandler.enabled = savedZoomHandlerEnabled;
+
+                MelonLogger.Msg("input guard: game input released");
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("Input guard release error: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
 
@@ -1402,7 +1567,7 @@ namespace AutoMergePlugin
         {
             if (Time.unscaledTime < nextBubbleTime)
                 return false;
-            nextBubbleTime = Time.unscaledTime + BubbleAttemptInterval;
+            nextBubbleTime = Time.unscaledTime + ScaledDelay(BubbleAttemptInterval, 0.15f);
 
             try
             {
@@ -1434,7 +1599,7 @@ namespace AutoMergePlugin
                     if (amount < 0) continue;
 
                     int balance = player.GetResourceCount(ResourceType.Crystal);
-                    if (balance - amount < CrystalSafeThreshold)
+                    if (balance < amount)
                         continue;
 
                     if (cachedBoard.TryUnlockWrapper(view))
@@ -1443,7 +1608,7 @@ namespace AutoMergePlugin
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning("[AutoMerge] Bubble unlock error: " + ex.GetType().Name + ": " + ex.Message);
+                MelonLogger.Warning("Bubble unlock error: " + ex.GetType().Name + ": " + ex.Message);
             }
             return false;
         }
@@ -1466,7 +1631,7 @@ namespace AutoMergePlugin
                 return false;
             }
 
-            nextChestTime = Time.unscaledTime + ChestAttemptInterval;
+            nextChestTime = Time.unscaledTime + ScaledDelay(ChestAttemptInterval, 0.04f);
 
             try
             {
@@ -1523,7 +1688,7 @@ namespace AutoMergePlugin
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning("[AutoMerge] Chest open error: " + ex.GetType().Name + ": " + ex.Message);
+                MelonLogger.Warning("Chest open error: " + ex.GetType().Name + ": " + ex.Message);
                 ReleaseChestTarget();
             }
 
@@ -1597,7 +1762,7 @@ namespace AutoMergePlugin
                 return false;
 
             if (VerboseDiagnostics)
-                MelonLogger.Msg("[AutoMerge] chest tap (" + phase + "): " + item.Id +
+                MelonLogger.Msg("chest tap (" + phase + "): " + item.Id +
                     " taps=" + (chestTargetTaps + 1));
 
             // Exactly what a player tap does; the second tap opens the chest.
@@ -1633,7 +1798,7 @@ namespace AutoMergePlugin
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning("[AutoMerge] Merge error: " + ex.GetType().Name + ": " + ex.Message);
+                MelonLogger.Warning("Merge error: " + ex.GetType().Name + ": " + ex.Message);
             }
             return false;
         }
@@ -1735,7 +1900,7 @@ namespace AutoMergePlugin
             first = null;
             second = null;
 
-            if (questProtectionEnabled)
+            if (settings.questProtection)
             {
                 for (int i = 0; i < candidates.Count; i++)
                 {
@@ -1761,7 +1926,7 @@ namespace AutoMergePlugin
 
         private int GetQuestNeed(string itemId, List<GridItemView> candidates)
         {
-            if (!questProtectionEnabled)
+            if (!settings.questProtection)
                 return 0;
 
             int need = 0;
@@ -1780,7 +1945,7 @@ namespace AutoMergePlugin
 
         private bool IsQuestProtected(GridItemView view)
         {
-            if (!questProtectionEnabled) return false;
+            if (!settings.questProtection) return false;
             if (view == null || view.Item == null) return false;
             if (view.canBeUsedByQuests) return true;
 
@@ -1788,12 +1953,9 @@ namespace AutoMergePlugin
             return !string.IsNullOrEmpty(id) && questProtectedIds.Contains(id);
         }
 
-        private void RefreshQuestProtection()
+        private void RefreshQuestProtection(bool force = false)
         {
-            if (!questProtectionEnabled)
-                return;
-
-            if (Time.unscaledTime < nextQuestRefreshTime)
+            if (!force && Time.unscaledTime < nextQuestRefreshTime)
                 return;
             nextQuestRefreshTime = Time.unscaledTime + QuestRefreshInterval;
 
@@ -1803,7 +1965,24 @@ namespace AutoMergePlugin
             try
             {
                 if (cachedQuests == null || !cachedQuests.isActiveAndEnabled)
+                {
                     cachedQuests = UnityEngine.Object.FindObjectOfType<QuestsService>();
+                    if (cachedQuests == null)
+                    {
+                        QuestsService[] all = UnityEngine.Object.FindObjectsOfType<QuestsService>(true);
+                        if (all != null)
+                        {
+                            for (int i = 0; i < all.Length; i++)
+                            {
+                                if (all[i] != null)
+                                {
+                                    cachedQuests = all[i];
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (cachedQuests == null) return;
 
                 var active = cachedQuests.quests;
@@ -1838,7 +2017,7 @@ namespace AutoMergePlugin
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning("[AutoMerge] Quest scan error: " + ex.GetType().Name + ": " + ex.Message);
+                MelonLogger.Warning("Quest scan error: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
 
@@ -1864,7 +2043,7 @@ namespace AutoMergePlugin
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning("[AutoMerge] Collect error: " + ex.Message);
+                MelonLogger.Warning("Collect error: " + ex.Message);
             }
         }
     }
